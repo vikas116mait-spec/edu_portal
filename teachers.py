@@ -11,11 +11,11 @@ import secrets
 import tempfile
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-PASSWORD_HASH_ITERATIONS = 310_000
+PASSWORD_HASH_ITERATIONS = 600_000
 PASSWORD_MIN_LENGTH = 10
 PASSWORD_MAX_LENGTH = 256
 USERNAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{2,31}\Z")
@@ -92,32 +92,20 @@ class TeacherAccountStore:
             )
         if cleaned_username in self._reserved_usernames:
             raise DuplicateTeacherError("That username is already in use.")
-        if not PASSWORD_MIN_LENGTH <= len(password) <= PASSWORD_MAX_LENGTH:
-            raise ValueError(
-                f"Password must be {PASSWORD_MIN_LENGTH}–"
-                f"{PASSWORD_MAX_LENGTH} characters long."
-            )
-        if password.isspace():
-            raise ValueError("Password cannot contain only spaces.")
-        if password != confirm_password:
-            raise ValueError("The passwords do not match.")
+        self._validate_new_password(password, confirm_password)
 
         with self._lock:
             if cleaned_username in self._accounts:
                 raise DuplicateTeacherError(
                     "That username is already in use."
                 )
-            salt = secrets.token_bytes(16)
+            salt, password_hash = self._new_verifier(password)
             account = TeacherAccount(
                 id=uuid.uuid4().hex,
                 name=cleaned_name,
                 username=cleaned_username,
-                salt=salt.hex(),
-                password_hash=self._hash_password(
-                    password,
-                    salt,
-                    PASSWORD_HASH_ITERATIONS,
-                ).hex(),
+                salt=salt,
+                password_hash=password_hash,
                 iterations=PASSWORD_HASH_ITERATIONS,
                 created_at=datetime.now(timezone.utc).isoformat(),
             )
@@ -145,10 +133,116 @@ class TeacherAccountStore:
             bytes.fromhex(account.salt),
             account.iterations,
         )
-        return hmac.compare_digest(
+        if not hmac.compare_digest(
             candidate,
             bytes.fromhex(account.password_hash),
-        )
+        ):
+            return False
+        if account.iterations < PASSWORD_HASH_ITERATIONS:
+            self._upgrade_verifier(account, password)
+        return True
+
+    def change_password(
+        self,
+        username: str,
+        *,
+        current_password: str,
+        new_password: str,
+        confirm_password: str,
+    ) -> None:
+        """Replace a teacher's password after checking the current one."""
+        self._validate_new_password(new_password, confirm_password)
+        if not self.verify(username, current_password):
+            raise ValueError("The current password is incorrect.")
+        if new_password == current_password:
+            raise ValueError("Choose a password you are not already using.")
+        normalized_username = username.strip().lower()
+        with self._lock:
+            account = self._accounts.get(normalized_username)
+            if account is None:
+                raise ValueError("That teacher account no longer exists.")
+            salt, password_hash = self._new_verifier(new_password)
+            updated_accounts = {
+                **self._accounts,
+                normalized_username: replace(
+                    account,
+                    salt=salt,
+                    password_hash=password_hash,
+                    iterations=PASSWORD_HASH_ITERATIONS,
+                ),
+            }
+            self._persist(updated_accounts)
+            self._accounts = updated_accounts
+
+    def delete(self, username: str) -> TeacherAccount:
+        """Remove a teacher account."""
+        normalized_username = username.strip().lower()
+        with self._lock:
+            account = self._accounts.get(normalized_username)
+            if account is None:
+                raise ValueError(f"Unknown teacher: {username.strip()}")
+            updated_accounts = {
+                name: item for name, item in self._accounts.items()
+                if name != normalized_username
+            }
+            self._persist(updated_accounts)
+            self._accounts = updated_accounts
+        return account
+
+    def public_records(self) -> list[dict[str, str]]:
+        """List teachers without any password material."""
+        with self._lock:
+            accounts = tuple(self._accounts.values())
+        return [
+            {
+                "id": account.id,
+                "name": account.name,
+                "username": account.username,
+                "createdAt": account.created_at,
+            }
+            for account in accounts
+        ]
+
+    @staticmethod
+    def _validate_new_password(password: str, confirm_password: str) -> None:
+        if not PASSWORD_MIN_LENGTH <= len(password) <= PASSWORD_MAX_LENGTH:
+            raise ValueError(
+                f"Password must be {PASSWORD_MIN_LENGTH}–"
+                f"{PASSWORD_MAX_LENGTH} characters long."
+            )
+        if password.isspace():
+            raise ValueError("Password cannot contain only spaces.")
+        if password != confirm_password:
+            raise ValueError("The passwords do not match.")
+
+    def _new_verifier(self, password: str) -> tuple[str, str]:
+        salt = secrets.token_bytes(16)
+        return salt.hex(), self._hash_password(
+            password,
+            salt,
+            PASSWORD_HASH_ITERATIONS,
+        ).hex()
+
+    def _upgrade_verifier(self, account: TeacherAccount, password: str) -> None:
+        """Re-hash a just-verified password at the current work factor."""
+        salt, password_hash = self._new_verifier(password)
+        with self._lock:
+            if self._accounts.get(account.username) is not account:
+                return
+            updated_accounts = {
+                **self._accounts,
+                account.username: replace(
+                    account,
+                    salt=salt,
+                    password_hash=password_hash,
+                    iterations=PASSWORD_HASH_ITERATIONS,
+                ),
+            }
+            try:
+                self._persist(updated_accounts)
+            except OSError:
+                return
+            self._accounts = updated_accounts
 
     def _load(self) -> dict[str, TeacherAccount]:
         if not self._file_path.exists():

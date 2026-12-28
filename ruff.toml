@@ -1,0 +1,6 @@
+# Catch real mistakes (undefined names, unused imports, shadowed loop
+# variables) without enforcing a formatting style.
+target-version = "py310"
+
+[lint]
+select = ["E9", "F", "B"]

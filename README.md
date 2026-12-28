@@ -29,16 +29,52 @@ Deleting a folder removes its documents from the catalog and deletes locally
 stored PDFs. Existing remote PDFs are removed from the local catalog only.
 
 Uploads are limited to PDF files up to 25 MiB. Changes persist in
-data/demo.json; uploaded PDFs live in storage/documents/.
+`data/catalog.json`, which is created from the seed catalog `data/demo.json`
+on first start and is not tracked in Git; uploaded PDFs live in
+storage/documents/. Delete `data/catalog.json` to start again from the seed.
+If you edit the seed, copy it to `public/catalog.json` as well; the tests
+fail when the two differ.
 
-New teachers can choose **Create an account** on the Teacher Sign In page.
+Teacher registration is invite-only and is off by default. To turn it on,
+start the server with `CS_PORTAL_TEACHER_INVITE_CODE` set to a secret of at
+least 12 characters, and share that code only with teachers. The Teacher Sign
+In page then shows **Create an account**, which asks for the invite code.
 Accounts use a unique username and a password of at least 10 characters.
-Registration signs the teacher in immediately so they can contribute to the
-shared study library. Password hashes are salted and stored in
-`data/teachers.json`; raw passwords are not saved. The built-in local account
-can still be configured with CS_PORTAL_TEACHER_USERNAME and
-CS_PORTAL_TEACHER_PASSWORD. The server binds to 127.0.0.1 by default; keep
-the demo server on localhost.
+Password hashes are salted and stored in `data/teachers.json`; raw passwords
+are not saved.
+
+The built-in demo account (teacher123) only works while the server is bound
+to localhost. Serving on any other interface, such as `--host 0.0.0.0`,
+requires CS_PORTAL_TEACHER_USERNAME and CS_PORTAL_TEACHER_PASSWORD to be set;
+the server refuses to start otherwise.
+
+Sign-in is limited to 10 attempts per username and per address in 15 minutes,
+and registration to 5 attempts per address. Sessions are saved (as hashes) in
+`data/sessions.json`, so teachers stay signed in across a restart when the
+disk is kept. Set `CS_PORTAL_TRUST_PROXY_HEADERS=true` only when the server
+sits behind a proxy that sets `X-Forwarded-For`.
+
+Signed-in teachers can also rename folders, edit or delete a subject, move a
+document to another subject, and change their own password from the content
+manager. The administrator sees the list of teacher accounts there and can
+remove one.
+
+If the live library does not answer within a few seconds (a sleeping server
+can take about a minute), the study library shows the bundled copy in
+`public/catalog.json` with a notice, keeps retrying, and switches to the live
+library when it answers. Fonts are served from `public/fonts/` (SIL Open Font
+License), so pages make no third-party requests.
+
+## Tests
+
+The tests use only the Python standard library:
+
+    python3 -m unittest
+
+They start the real server on a free port with temporary data, so they never
+touch `data/` or `storage/`. GitHub Actions runs them, a lint pass (`ruff`),
+and a JavaScript syntax check on every push and pull request
+(`.github/workflows/ci.yml`).
 
 ## Deploy the website
 
@@ -61,6 +97,9 @@ idle may take about a minute.
 3. When Render asks for `CS_PORTAL_TEACHER_USERNAME` and
    `CS_PORTAL_TEACHER_PASSWORD`, enter the production teacher credentials.
    The hosted service refuses to start if those values are missing.
+   For `CS_PORTAL_TEACHER_INVITE_CODE`, enter a secret of at least 12
+   characters to allow teacher registration, or leave it empty to keep
+   registration off.
 4. Wait for the Render service to finish deploying and copy its HTTPS URL,
    such as `https://cs-core-portal-api.onrender.com`.
 5. In Vercel, import the same repository and set **Root Directory** to `.`.
@@ -69,7 +108,8 @@ idle may take about a minute.
    trailing slash). `vercel.mjs` serves `public/` and proxies `/api/*` to that
    origin.
 6. Deploy the Vercel project. Copy its production HTTPS URL.
-7. In Render, add `CS_PORTAL_ALLOWED_ORIGINS` with the exact Vercel origin,
+7. In Render, set `CS_PORTAL_ALLOWED_ORIGINS` (the Blueprint asks for it; it
+   can be left empty until the Vercel URL exists) to the exact Vercel origin,
    for example `https://your-project.vercel.app`, then restart or redeploy the
    service. Add any custom domain as another comma-separated origin.
 8. In Vercel, redeploy after setting `CS_PORTAL_API_ORIGIN` if it was added
@@ -89,23 +129,63 @@ project before the production deployment that should proxy API traffic.
 
 ## API
 
-- POST /api/teachers — create a teacher account and sign in
+- GET /api/session — whether you are signed in, as whom, and with which role
+- POST /api/session — sign in; DELETE /api/session — sign out
+- POST /api/teachers — create a teacher account with an invite code and sign in
+- GET /api/teachers — list teacher accounts (administrator only)
+- DELETE /api/teachers — JSON object with username; remove a teacher and sign
+  them out (administrator only)
+- PUT /api/account/password — JSON object with currentPassword, newPassword,
+  and confirmPassword; signs out the teacher's other devices
 - GET /api/health — server status, counts, and current limits
 - GET /api/catalog — all subjects, folders, and document metadata
 - GET /api/hierarchy — subjects and folder names
 - GET /api/materials — every document
 - GET /api/materials?subject=Python — documents for one subject
 - POST /api/subjects — JSON object with name, code, description, icon, and optional firstFolder
+- PUT /api/subjects — JSON object with subject (current name), name, code,
+  description, and icon; documents follow a renamed subject
+- DELETE /api/subjects — JSON object with subject; removes its folders and
+  documents (the last remaining subject cannot be deleted)
 - POST /api/folders — JSON object with subject and folder (or name)
+- PUT /api/folders — JSON object with subject, folder, and newName
 - DELETE /api/folders — remove a subject folder and its document records
 - POST /api/upload — multipart PDF upload with subject, folder, title,
   optional description, and a `pdf` file field
 - POST /api/materials — compatible multipart upload using a `file` field
-- PUT /api/materials/{document-id} — update title, folder, and description
+- PUT /api/materials/{document-id} — update title, folder, and description;
+  add subject to move the document to another subject
 - PUT /api/materials/{document-id}/replace-pdf — replace a PDF file
 - DELETE /api/materials/{document-id} — remove a document record
-- GET /api/files/{document-id} — retrieve a locally uploaded PDF
+- GET /api/files/{document-id} — retrieve a locally uploaded PDF (supports
+  byte ranges and cache re-validation)
+
+The account signed in with CS_PORTAL_TEACHER_USERNAME is the administrator;
+registered teachers can manage content but not other accounts. Every sign-in
+and content change is appended to `data/audit.log` with the user, time, and
+address (`CS_PORTAL_AUDIT_LOG_FILE` moves it).
+
+The server drops connections that are idle for 30 seconds, serves at most 64
+connections at once, and processes two uploads at a time; a third waits up to
+20 seconds and is then asked to retry. Uploaded PDFs must start with a PDF
+header and end with a PDF end-of-file marker.
 
 Catalog reads remain public; all subject, folder, and document changes require
 an active teacher session. Existing source PDFs keep their original remote
 URLs; new uploads and replacements are stored locally.
+
+## Hosting limits to know about
+
+- Render's free plan has no persistent disk, so the catalog, teacher
+  accounts, uploads, sessions, and audit log reset on every restart or
+  deploy. To keep them, attach a Render disk (paid) and point
+  `CS_PORTAL_DATA_FILE`, `CS_PORTAL_TEACHER_ACCOUNTS_FILE`,
+  `CS_PORTAL_UPLOAD_ROOT`, `CS_PORTAL_SESSIONS_FILE`, and
+  `CS_PORTAL_AUDIT_LOG_FILE` at it.
+- Vercel gives a proxied request 120 seconds, so an upload through the
+  website must finish within that time. Vercel does not document a size limit
+  for proxied uploads; test a large PDF on the live site before relying on
+  the 25 MiB limit.
+- If the server logs a warning that `CS_PORTAL_ALLOWED_ORIGINS` is not set,
+  sign-in from the website will be refused until it is.
+- The Python version is pinned with `PYTHON_VERSION` in `render.yaml`.

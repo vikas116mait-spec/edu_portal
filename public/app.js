@@ -1,6 +1,12 @@
 const app = document.querySelector("#app");
 const isLoginPage = window.location.pathname.startsWith("/login");
 let catalog = null;
+// "live" from the server, "saved" while the bundled copy stands in and the
+// live library is still being retried, "offline" once retries are spent.
+let catalogSource = "live";
+let activeSubjectName = "";
+const LIVE_CATALOG_TIMEOUT_MS = 8000;
+const LIVE_CATALOG_RETRY_DELAYS_MS = [8000, 12000, 20000, 30000, 30000, 30000];
 
 function subjectHue(subject) {
   const identity = subject.code || subject.name;
@@ -96,7 +102,7 @@ function renderLogin() {
             <label for="new-teacher-username">Choose a username</label>
             <input id="new-teacher-username" name="username" type="text"
               autocomplete="username" minlength="3" maxlength="32"
-              pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,31}"
+              pattern="[A-Za-z0-9][A-Za-z0-9._\\-]{2,31}"
               title="Use 3–32 letters, numbers, dots, underscores, or hyphens."
               required />
           </div>
@@ -112,10 +118,15 @@ function renderLogin() {
               type="password" autocomplete="new-password" minlength="10"
               maxlength="256" required />
           </div>
+          <div class="form-field">
+            <label for="teacher-invite-code">Teacher invite code</label>
+            <input id="teacher-invite-code" name="inviteCode" type="password"
+              autocomplete="off" required />
+          </div>
           <button class="login-submit" type="submit">CREATE TEACHER ID</button>
         </form>
         <div class="login-notice" id="login-notice" role="alert"></div>
-        <button class="login-mode-toggle" id="auth-mode-toggle" type="button">
+        <button class="login-mode-toggle" id="auth-mode-toggle" type="button" hidden>
           New teacher? Create an account
         </button>
         <a class="login-back" href="/">← Return to the study library</a>
@@ -155,18 +166,33 @@ function renderLogin() {
     notice.classList.remove("visible");
     submit.disabled = true;
     try {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(getPayload(new FormData(form))),
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(result.error || "The request could not be completed.");
+      let response;
+      try {
+        response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(getPayload(new FormData(form))),
+        });
+      } catch (error) {
+        throw new Error(
+          "The server could not be reached. Check your connection and try again.",
+        );
+      }
+      let result = null;
+      try {
+        result = await response.json();
+      } catch (error) {
+        // A proxy error page is not JSON; the status decides what to say.
+      }
+      if (!response.ok || !result) {
+        throw new Error(
+          result?.error ||
+            "The sign-in service is not responding. Try again in a minute.",
+        );
       }
       window.location.replace("/admin/");
     } catch (error) {
-      notice.textContent = error.message || "The local server could not be reached.";
+      notice.textContent = error.message;
       notice.classList.add("visible");
       submit.disabled = false;
     }
@@ -184,6 +210,7 @@ function renderLogin() {
       username: formData.get("username"),
       password: formData.get("password"),
       confirmPassword: formData.get("confirmPassword"),
+      inviteCode: formData.get("inviteCode"),
     }));
   });
 
@@ -191,11 +218,14 @@ function renderLogin() {
     .then((response) => response.json())
     .then((session) => {
       if (session.authenticated) window.location.replace("/admin/");
+      toggle.hidden = !session.registrationEnabled;
     })
     .catch(() => {});
 }
 
 function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
@@ -351,7 +381,7 @@ function renderSearchResults(panel, results, query) {
 function openSearchResult(result, query) {
   if (!result) return;
   const searchQuery = result.type === "subject" ? "" : query;
-  renderPortal(result.subject.name, searchQuery);
+  selectSubject(result.subject.name, searchQuery);
 
   requestAnimationFrame(() => {
     let target = document.querySelector("#workspace");
@@ -488,12 +518,34 @@ function renderSubjectCards(activeSubject) {
   }).join("");
 }
 
+// Opens a subject and records it in the address bar, so the page can be
+// linked to and the back button returns to the previous subject.
+function selectSubject(subjectName, query = "") {
+  const current = new URLSearchParams(window.location.search).get("subject");
+  if (current !== subjectName) {
+    window.history.pushState(
+      null,
+      "",
+      "?subject=" + encodeURIComponent(subjectName),
+    );
+  }
+  renderPortal(subjectName, query);
+}
+
+function renderCatalogNotice() {
+  if (catalogSource === "live") return "";
+  return catalogSource === "saved"
+    ? '<div class="catalog-notice" role="status"><span>Showing a saved copy of the library while the live library starts up. The latest documents will appear shortly.</span></div>'
+    : '<div class="catalog-notice" role="status"><span>The live library could not be reached, so this saved copy may be out of date.</span><button type="button" data-retry-catalog>TRY AGAIN</button></div>';
+}
+
 function renderPortal(activeSubject, query = "") {
   const requestedSubject = activeSubject ||
     new URLSearchParams(window.location.search).get("subject");
   const subject = catalog.subjects.find(
     (item) => item.name === requestedSubject,
   ) || catalog.subjects[0];
+  activeSubjectName = subject.name;
   const folderCount = catalog.subjects.reduce(
     (total, item) => total + item.folders.length,
     0,
@@ -538,6 +590,7 @@ function renderPortal(activeSubject, query = "") {
 
   app.innerHTML = `
     <div class="portal-shell">
+      ${renderCatalogNotice()}
       <section class="hero reference-hero" aria-labelledby="hero-title">
         <div class="hero-command-bar">
           <span class="command-brand"><b>CS✳</b><i></i> CORE STUDY PORTAL</span>
@@ -567,7 +620,7 @@ function renderPortal(activeSubject, query = "") {
                 aria-controls="search-results"
                 aria-expanded="false"
               />
-              <span class="search-hint" aria-hidden="true">↵</span>
+              <span class="search-hint" aria-hidden="true" title="Enter opens the first match; arrow keys move through matches">↵</span>
             </label>
             <div class="search-results" id="search-results" role="region"
               aria-label="Search results" aria-live="polite" hidden></div>
@@ -646,8 +699,14 @@ function renderPortal(activeSubject, query = "") {
 
   app.querySelectorAll("[data-subject]").forEach((card) => {
     card.addEventListener("click", () => {
-      renderPortal(card.dataset.subject, "");
+      selectSubject(card.dataset.subject, "");
     });
+  });
+
+  app.querySelector("[data-retry-catalog]")?.addEventListener("click", () => {
+    catalogSource = "saved";
+    refreshPortal();
+    retryLiveCatalog(0);
   });
 
   const heroVisual = app.querySelector(".hero-visual");
@@ -700,9 +759,38 @@ function renderPortal(activeSubject, query = "") {
       searchInput.setAttribute("aria-expanded", "false");
       return;
     }
+    if (event.key === "ArrowDown") {
+      const firstResult = searchResults.querySelector(".search-result");
+      if (firstResult) {
+        event.preventDefault();
+        firstResult.focus();
+      }
+      return;
+    }
     if (event.key === "Enter" && currentSearchResults.length) {
       event.preventDefault();
       openSearchResult(currentSearchResults[0], searchInput.value);
+    }
+  });
+
+  searchResults.addEventListener("keydown", (event) => {
+    const current = event.target.closest(".search-result");
+    if (!current) return;
+    if (event.key === "Escape") {
+      searchResults.hidden = true;
+      searchInput.setAttribute("aria-expanded", "false");
+      searchInput.focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const next = event.key === "ArrowDown"
+      ? current.nextElementSibling
+      : current.previousElementSibling;
+    if (next) {
+      next.focus();
+    } else if (event.key === "ArrowUp") {
+      searchInput.focus();
     }
   });
 
@@ -730,6 +818,51 @@ function bindFolderToggles() {
   });
 }
 
+async function fetchCatalog(url, timeoutMs) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!response.ok) {
+    throw new Error(`Catalog request failed (${response.status})`);
+  }
+  const data = await response.json();
+  if (!Array.isArray(data.subjects) || !data.subjects.length ||
+      !Array.isArray(data.materials)) {
+    throw new Error("The catalog does not contain any subjects.");
+  }
+  return data;
+}
+
+// Re-renders around the reader: same subject, same search text, and the
+// search box keeps focus if they were typing.
+function refreshPortal() {
+  const searchInput = document.querySelector("#material-search");
+  const query = searchInput?.value || "";
+  const wasTyping = document.activeElement === searchInput;
+  renderPortal(activeSubjectName, query);
+  if (!wasTyping) return;
+  const restored = document.querySelector("#material-search");
+  restored.focus();
+  restored.setSelectionRange(query.length, query.length);
+  restored.dispatchEvent(new Event("input"));
+}
+
+function retryLiveCatalog(attempt) {
+  if (attempt >= LIVE_CATALOG_RETRY_DELAYS_MS.length) {
+    catalogSource = "offline";
+    refreshPortal();
+    return;
+  }
+  window.setTimeout(async () => {
+    try {
+      // A sleeping server can take about a minute to answer its first request.
+      catalog = await fetchCatalog("/api/catalog", 60000);
+      catalogSource = "live";
+      refreshPortal();
+    } catch {
+      retryLiveCatalog(attempt + 1);
+    }
+  }, LIVE_CATALOG_RETRY_DELAYS_MS[attempt]);
+}
+
 async function loadCatalog() {
   app.innerHTML = `
     <div class="portal-shell">
@@ -738,21 +871,18 @@ async function loadCatalog() {
   `;
 
   try {
-    let response;
     try {
-      response = await fetch("/api/catalog");
+      catalog = await fetchCatalog("/api/catalog", LIVE_CATALOG_TIMEOUT_MS);
+      catalogSource = "live";
     } catch {
-      // Vercel's static deployment may not have an API server configured.
-    }
-    if (!response?.ok) response = await fetch("/catalog.json");
-    if (!response.ok) {
-      throw new Error(`Catalog request failed (${response.status})`);
-    }
-    catalog = await response.json();
-    if (!catalog.subjects?.length) {
-      throw new Error("The demo catalog does not contain any subjects.");
+      // The server may be waking up, or this is a static-only deployment.
+      // Show the bundled copy now and keep trying for the live library.
+      catalog = await fetchCatalog("/catalog.json", LIVE_CATALOG_TIMEOUT_MS);
+      catalogSource = "saved";
+      retryLiveCatalog(0);
     }
     renderPortal();
+    window.addEventListener("popstate", () => renderPortal());
   } catch (error) {
     app.innerHTML = `
       <div class="portal-shell">
@@ -764,7 +894,7 @@ async function loadCatalog() {
         </section>
       </div>
     `;
-    console.error("Could not load the demo catalog:", error);
+    console.error("Could not load the catalog:", error);
   }
 }
 

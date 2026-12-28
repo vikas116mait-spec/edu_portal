@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # Keep in step with PYTHON_VERSION in render.yaml.
+          python-version: "3.12"
+      - name: Lint Python
+        run: |
+          python -m pip install --quiet ruff==0.8.4
+          ruff check .
+      - name: Run tests
+        run: python -m unittest -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check JavaScript syntax
+        run: |
+          node --check public/app.js
+          node --check public/admin/admin.js
+          node --check public/cursor.js
+          node --check public/theme-picker.js
+          node --check vercel.mjs

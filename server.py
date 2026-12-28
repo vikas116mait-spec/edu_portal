@@ -7,11 +7,13 @@ import errno
 import hmac
 import json
 import os
-import secrets
+import re
 import shutil
 import threading
 import time
-from email.parser import BytesParser
+from collections.abc import Iterator
+from contextlib import contextmanager
+from email.parser import BytesFeedParser
 from email.policy import default as email_policy
 from functools import partial
 from http.cookies import CookieError, SimpleCookie
@@ -20,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, parse_qs, urlsplit
 
+from security import AttemptLimiter, AuditLog, Session, SessionStore
 from teachers import DuplicateTeacherError, TeacherAccountStore
 
 from repository import (
@@ -34,9 +37,12 @@ from repository import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = PROJECT_ROOT / "public"
-DEFAULT_DATA_FILE = PROJECT_ROOT / "data" / "demo.json"
+# The seed is tracked in Git and never written to; the working catalog is
+# copied from it on first start and holds every change made afterwards.
+SEED_DATA_FILE = PROJECT_ROOT / "data" / "demo.json"
 DATA_FILE = Path(os.environ.get(
-    "CS_PORTAL_DATA_FILE", str(DEFAULT_DATA_FILE)
+    "CS_PORTAL_DATA_FILE",
+    str(PROJECT_ROOT / "data" / "catalog.json"),
 ))
 TEACHER_ACCOUNTS_FILE = Path(os.environ.get(
     "CS_PORTAL_TEACHER_ACCOUNTS_FILE",
@@ -77,31 +83,163 @@ ALLOWED_PUBLIC_ORIGINS = tuple(
     for origin in os.environ.get("CS_PORTAL_ALLOWED_ORIGINS", "").split(",")
     if origin.strip()
 )
+TEACHER_INVITE_CODE = os.environ.get(
+    "CS_PORTAL_TEACHER_INVITE_CODE", ""
+).strip()
+MIN_INVITE_CODE_LENGTH = 12
+if TEACHER_INVITE_CODE and len(TEACHER_INVITE_CODE) < MIN_INVITE_CODE_LENGTH:
+    raise RuntimeError(
+        "CS_PORTAL_TEACHER_INVITE_CODE must be at least "
+        f"{MIN_INVITE_CODE_LENGTH} characters."
+    )
+# Only enable behind a proxy that sets X-Forwarded-For (Vercel, Render).
+TRUST_PROXY_HEADERS = (
+    os.environ.get("CS_PORTAL_TRUST_PROXY_HEADERS", "").strip().lower()
+    == "true"
+)
+SESSIONS_FILE = Path(os.environ.get(
+    "CS_PORTAL_SESSIONS_FILE",
+    str(PROJECT_ROOT / "data" / "sessions.json"),
+))
+AUDIT_LOG_FILE = Path(os.environ.get(
+    "CS_PORTAL_AUDIT_LOG_FILE",
+    str(PROJECT_ROOT / "data" / "audit.log"),
+))
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+# A connection that sends nothing for this long is dropped.
+SOCKET_IDLE_TIMEOUT_SECONDS = 30
+MAX_CONNECTIONS = 64
+# A request body must arrive at least this fast, after a short grace period.
+BODY_GRACE_SECONDS = 30
+MIN_BODY_BYTES_PER_SECOND = 32 * 1024
+BODY_CHUNK_BYTES = 256 * 1024
+# Each upload is held in memory while it is checked, so only a few run at once.
+MAX_CONCURRENT_UPLOADS = 2
+UPLOAD_SLOT_WAIT_SECONDS = 20
+CONTENT_SECURITY_POLICY = "; ".join((
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+))
 SESSION_COOKIE_NAME = "cs_core_teacher_session"
 SESSION_DURATION_SECONDS = 8 * 60 * 60
 COOKIE_SAMESITE = (
     "Secure; SameSite=Strict" if COOKIE_SECURE else "SameSite=Strict"
 )
-_SESSIONS: dict[str, float] = {}
-_SESSION_LOCK = threading.Lock()
+LOGIN_LIMITER = AttemptLimiter(max_attempts=10, window_seconds=15 * 60)
+REGISTRATION_LIMITER = AttemptLimiter(
+    max_attempts=5, window_seconds=15 * 60
+)
+
+
+_UPLOAD_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_UPLOADS)
 
 
 class UploadTooLargeError(ValueError):
     """Raised when an incoming upload exceeds configured limits."""
 
 
+class UploadBusyError(Exception):
+    """Raised when too many uploads are already being processed."""
+
+
+class RangeNotSatisfiableError(ValueError):
+    """Raised when a requested byte range starts past the end of a file."""
+
+
+@contextmanager
+def upload_slot() -> Iterator[None]:
+    """Hold one of the limited upload slots for the duration of a request."""
+    if not _UPLOAD_SLOTS.acquire(timeout=UPLOAD_SLOT_WAIT_SECONDS):
+        raise UploadBusyError
+    try:
+        yield
+    finally:
+        _UPLOAD_SLOTS.release()
+
+
+def parse_byte_range(header: str, size: int) -> tuple[int, int] | None:
+    """Return the inclusive byte span a single-range header asks for.
+
+    Headers this server does not honour (multiple ranges, other units,
+    malformed values) return None so the whole file is sent instead.
+    """
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header.strip())
+    if match is None:
+        return None
+    first, last = match.groups()
+    if not first:
+        if not last:
+            return None
+        suffix_length = int(last)
+        if suffix_length == 0 or size == 0:
+            raise RangeNotSatisfiableError
+        return max(0, size - suffix_length), size - 1
+    start = int(first)
+    if start >= size:
+        raise RangeNotSatisfiableError
+    if not last:
+        return start, size - 1
+    end = int(last)
+    if end < start:
+        return None
+    return start, min(end, size - 1)
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Serve each connection on a thread, up to a fixed number at once."""
+
+    daemon_threads = True
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._connection_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._connection_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(
+        self, request: Any, client_address: Any
+    ) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
+
+
 class PortalRequestHandler(SimpleHTTPRequestHandler):
     """Serve the web app and its local catalog and upload endpoints."""
+
+    timeout = SOCKET_IDLE_TIMEOUT_SECONDS
+    _serving_document = False
 
     def __init__(
         self,
         *args: Any,
         repository: PortalRepository,
         teacher_accounts: TeacherAccountStore,
+        sessions: SessionStore,
+        audit_log: AuditLog,
         **kwargs: Any,
     ) -> None:
         self.repository = repository
         self.teacher_accounts = teacher_accounts
+        self.sessions = sessions
+        self.audit_log = audit_log
         super().__init__(*args, directory=str(STATIC_ROOT), **kwargs)
 
     def do_GET(self) -> None:
@@ -109,8 +247,15 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
         if request.path == "/api/session":
             self._send_json(
                 200,
-                {"authenticated": self._is_authenticated()},
+                self._session_payload(self._session()),
             )
+            return
+        if request.path == "/api/teachers":
+            if self._require_admin():
+                self._send_json(
+                    200,
+                    {"teachers": self.teacher_accounts.public_records()},
+                )
             return
         if request.path.startswith("/api/"):
             self._handle_api(request.path, parse_qs(request.query))
@@ -164,6 +309,18 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
     def do_PUT(self) -> None:
         request = urlsplit(self.path)
         parts = request.path.strip("/").split("/")
+        json_routes = {
+            "/api/subjects": self._handle_update_subject,
+            "/api/folders": self._handle_rename_folder,
+            "/api/account/password": self._handle_change_password,
+        }
+        if request.path in json_routes:
+            if not self._require_authenticated():
+                return
+            if not self._allow_local_mutation():
+                return
+            json_routes[request.path]()
+            return
         if len(parts) == 3 and parts[:2] == ["api", "materials"]:
             if not self._require_authenticated():
                 return
@@ -199,6 +356,20 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
                 return
             self._handle_delete_folder()
             return
+        if request.path == "/api/subjects":
+            if not self._require_authenticated():
+                return
+            if not self._allow_local_mutation():
+                return
+            self._handle_delete_subject()
+            return
+        if request.path == "/api/teachers":
+            if not self._require_admin():
+                return
+            if not self._allow_local_mutation():
+                return
+            self._handle_delete_teacher()
+            return
         if len(parts) == 3 and parts[:2] == ["api", "materials"]:
             if not self._require_authenticated():
                 return
@@ -223,19 +394,61 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
         morsel = cookie.get(SESSION_COOKIE_NAME)
         return morsel.value if morsel else None
 
-    def _is_authenticated(self) -> bool:
+    def _session(self) -> Session | None:
         token = self._session_token()
-        if not token:
+        return self.sessions.get(token) if token else None
+
+    def _is_authenticated(self) -> bool:
+        return self._session() is not None
+
+    @staticmethod
+    def _session_payload(session: Session | None) -> dict[str, object]:
+        return {
+            "authenticated": session is not None,
+            "username": session.username if session else None,
+            "role": session.role if session else None,
+            "registrationEnabled": bool(TEACHER_INVITE_CODE),
+        }
+
+    @staticmethod
+    def _session_cookie(token: str, max_age: int) -> dict[str, str]:
+        return {
+            "Set-Cookie": (
+                f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; "
+                f"{COOKIE_SAMESITE}; Max-Age={max_age}"
+            )
+        }
+
+    def _require_admin(self) -> bool:
+        session = self._session()
+        if session is None:
+            self._send_json(
+                401,
+                {"error": "Teacher sign-in is required to manage content."},
+            )
             return False
-        now = time.time()
-        with _SESSION_LOCK:
-            expires_at = _SESSIONS.get(token)
-            if expires_at is None:
-                return False
-            if expires_at <= now:
-                _SESSIONS.pop(token, None)
-                return False
+        if session.role != "admin":
+            self._send_json(
+                403,
+                {"error": "Only the portal administrator can do this."},
+            )
+            return False
         return True
+
+    def _audit(
+        self,
+        action: str,
+        actor: Session | None = None,
+        **details: object,
+    ) -> None:
+        actor = actor or self._session()
+        self.audit_log.record(
+            action=action,
+            user=actor.username if actor else None,
+            role=actor.role if actor else None,
+            ip=self._client_ip(),
+            **details,
+        )
 
     def _require_authenticated(self) -> bool:
         if self._is_authenticated():
@@ -245,6 +458,27 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             {"error": "Teacher sign-in is required to manage content."},
         )
         return False
+
+    def _client_ip(self) -> str:
+        if TRUST_PROXY_HEADERS:
+            forwarded = self.headers.get("X-Forwarded-For", "")
+            first = forwarded.split(",")[0].strip()
+            if first:
+                return first[:64]
+        return str(self.client_address[0])
+
+    def _send_too_many_attempts(self, wait_seconds: int) -> None:
+        minutes = max(1, -(-wait_seconds // 60))
+        self._send_json(
+            429,
+            {
+                "error": (
+                    "Too many attempts. Try again in "
+                    f"{minutes} minute{'s' if minutes != 1 else ''}."
+                )
+            },
+            headers={"Retry-After": str(wait_seconds)},
+        )
 
     def _handle_login(self) -> None:
         try:
@@ -262,6 +496,15 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        attempt_keys = (
+            ("ip", self._client_ip()),
+            ("user", username.strip().lower()[:64]),
+        )
+        wait_seconds = LOGIN_LIMITER.begin(attempt_keys)
+        if wait_seconds:
+            self._send_too_many_attempts(wait_seconds)
+            return
+
         username_matches = hmac.compare_digest(
             username.encode("utf-8"),
             TEACHER_USERNAME.encode("utf-8"),
@@ -270,27 +513,56 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             password.encode("utf-8"),
             TEACHER_PASSWORD.encode("utf-8"),
         )
-        if not (
-            username_matches and password_matches
-        ) and not self.teacher_accounts.verify(username, password):
+        is_admin = username_matches and password_matches
+        if not is_admin and not self.teacher_accounts.verify(
+            username, password
+        ):
             self._send_json(401, {"error": "Username or password is incorrect."})
             return
 
-        token = self._start_session()
+        LOGIN_LIMITER.forgive(attempt_keys)
+        session_user = TEACHER_USERNAME if is_admin else username.strip().lower()
+        role = "admin" if is_admin else "teacher"
+        token = self.sessions.create(session_user, role)
+        self._audit("sign-in", self.sessions.get(token))
         self._send_json(
             200,
             {"authenticated": True},
-            headers={
-                "Set-Cookie": (
-                    f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; "
-                    f"{COOKIE_SAMESITE}; Max-Age={SESSION_DURATION_SECONDS}"
-                )
-            },
+            headers=self._session_cookie(token, SESSION_DURATION_SECONDS),
         )
 
     def _handle_teacher_registration(self) -> None:
+        if not TEACHER_INVITE_CODE:
+            self._send_json(
+                403,
+                {
+                    "error": (
+                        "Teacher registration is turned off. Ask the "
+                        "portal administrator for access."
+                    )
+                },
+            )
+            return
+        attempt_keys = (("ip", self._client_ip()),)
         try:
             payload = self._read_json_body()
+            invite_code = payload.get("inviteCode")
+            if not isinstance(invite_code, str):
+                raise ValueError("Enter the teacher invite code.")
+            wait_seconds = REGISTRATION_LIMITER.begin(attempt_keys)
+            if wait_seconds:
+                self._send_too_many_attempts(wait_seconds)
+                return
+            if not hmac.compare_digest(
+                invite_code.strip().encode("utf-8"),
+                TEACHER_INVITE_CODE.encode("utf-8"),
+            ):
+                self._send_json(
+                    403,
+                    {"error": "The teacher invite code is incorrect."},
+                )
+                return
+            REGISTRATION_LIMITER.forgive(attempt_keys)
             name = payload.get("name")
             username = payload.get("username")
             password = payload.get("password")
@@ -319,7 +591,8 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
-        token = self._start_session()
+        token = self.sessions.create(account.username, "teacher")
+        self._audit("teacher-registered", self.sessions.get(token))
         self._send_json(
             201,
             {
@@ -330,35 +603,100 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
                     "username": account.username,
                 },
             },
-            headers={
-                "Set-Cookie": (
-                    f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; "
-                    f"{COOKIE_SAMESITE}; Max-Age={SESSION_DURATION_SECONDS}"
-                )
-            },
+            headers=self._session_cookie(token, SESSION_DURATION_SECONDS),
         )
 
-    @staticmethod
-    def _start_session() -> str:
-        token = secrets.token_urlsafe(32)
-        with _SESSION_LOCK:
-            _SESSIONS[token] = time.time() + SESSION_DURATION_SECONDS
-        return token
+    def _handle_change_password(self) -> None:
+        session = self._session()
+        if session is None:
+            return
+        if session.role != "teacher":
+            self._send_json(
+                400,
+                {
+                    "error": (
+                        "The administrator password is set on the server "
+                        "with CS_PORTAL_TEACHER_PASSWORD."
+                    )
+                },
+            )
+            return
+        attempt_keys = (("password", session.username),)
+        try:
+            payload = self._read_json_body()
+            current_password = payload.get("currentPassword")
+            new_password = payload.get("newPassword")
+            confirm_password = payload.get("confirmPassword")
+            if not all(isinstance(value, str) for value in (
+                current_password, new_password, confirm_password
+            )):
+                raise ValueError("Complete every password field.")
+            wait_seconds = LOGIN_LIMITER.begin(attempt_keys)
+            if wait_seconds:
+                self._send_too_many_attempts(wait_seconds)
+                return
+            self.teacher_accounts.change_password(
+                session.username,
+                current_password=current_password,
+                new_password=new_password,
+                confirm_password=confirm_password,
+            )
+        except ValueError as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        except OSError as error:
+            self.log_error("Could not save new password: %s", error)
+            self._send_json(
+                500,
+                {"error": "The new password could not be saved."},
+            )
+            return
+
+        LOGIN_LIMITER.forgive(attempt_keys)
+        # Sign out every other device, then keep this one signed in.
+        self.sessions.revoke_user(session.username, "teacher")
+        token = self.sessions.create(session.username, "teacher")
+        self._audit("password-changed", session)
+        self._send_json(
+            200,
+            {"authenticated": True},
+            headers=self._session_cookie(token, SESSION_DURATION_SECONDS),
+        )
+
+    def _handle_delete_teacher(self) -> None:
+        try:
+            payload = self._read_json_body()
+            username = payload.get("username")
+            if not isinstance(username, str):
+                raise ValueError("Choose a teacher account to remove.")
+        except ValueError as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        try:
+            account = self.teacher_accounts.delete(username)
+        except ValueError as error:
+            self._send_json(404, {"error": str(error)})
+            return
+        except OSError as error:
+            self.log_error("Could not remove teacher account: %s", error)
+            self._send_json(
+                500,
+                {"error": "The teacher account could not be removed."},
+            )
+            return
+
+        self.sessions.revoke_user(account.username, "teacher")
+        self._audit("teacher-removed", teacher=account.username)
+        self._send_json(200, {"username": account.username})
 
     def _handle_logout(self) -> None:
         token = self._session_token()
         if token:
-            with _SESSION_LOCK:
-                _SESSIONS.pop(token, None)
+            self.sessions.revoke(token)
         self._send_json(
             200,
             {"authenticated": False},
-            headers={
-                "Set-Cookie": (
-                    f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; "
-                    f"{COOKIE_SAMESITE}; Max-Age=0"
-                )
-            },
+            headers=self._session_cookie("", 0),
         )
 
     def _allow_local_mutation(self) -> bool:
@@ -470,7 +808,128 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        self._audit("subject-created", subject=subject.name)
         self._send_json(201, {"subject": subject.to_json()})
+
+    def _handle_update_subject(self) -> None:
+        try:
+            payload = self._read_json_body()
+            current_name = payload.get("subject")
+            name = payload.get("name")
+            code = payload.get("code")
+            description = payload.get("description", "")
+            icon = payload.get("icon")
+            if not all(isinstance(value, str) for value in (
+                current_name, name, code, description, icon
+            )):
+                raise ValueError(
+                    "Subject, name, code, description, and icon must be text."
+                )
+            subject = self.repository.update_subject(
+                current_name,
+                name=name,
+                code=code,
+                description=description,
+                icon=icon,
+            )
+        except ValueError as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        except OSError as error:
+            self.log_error("Could not update subject: %s", error)
+            self._send_json(
+                500,
+                {"error": "The server could not save this subject."},
+            )
+            return
+
+        self._audit(
+            "subject-updated",
+            subject=subject.name,
+            previousName=current_name,
+        )
+        self._send_json(
+            200,
+            {"subject": subject.to_json(), "previousName": current_name},
+        )
+
+    def _handle_delete_subject(self) -> None:
+        try:
+            payload = self._read_json_body()
+            subject = payload.get("subject")
+            if not isinstance(subject, str):
+                raise ValueError("Choose a subject to delete.")
+            deleted_documents = self.repository.delete_subject(subject)
+        except ValueError as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        except OSError as error:
+            self.log_error("Could not delete subject: %s", error)
+            self._send_json(
+                500,
+                {"error": "The subject could not be deleted."},
+            )
+            return
+
+        self._audit(
+            "subject-deleted",
+            subject=subject,
+            deletedDocuments=deleted_documents,
+        )
+        self._send_json(
+            200,
+            {
+                "subject": subject,
+                "deletedDocuments": deleted_documents,
+                "message": (
+                    f"Deleted {subject} and "
+                    f"{deleted_documents} document(s)."
+                ),
+            },
+        )
+
+    def _handle_rename_folder(self) -> None:
+        try:
+            payload = self._read_json_body()
+            subject = payload.get("subject")
+            folder_name = payload.get("folder")
+            new_name = payload.get("newName")
+            if not all(isinstance(value, str) for value in (
+                subject, folder_name, new_name
+            )):
+                raise ValueError(
+                    "Choose a subject and folder, and enter the new name."
+                )
+            saved_name = self.repository.rename_folder(
+                subject,
+                folder_name,
+                new_name,
+            )
+        except ValueError as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        except OSError as error:
+            self.log_error("Could not rename folder: %s", error)
+            self._send_json(
+                500,
+                {"error": "The server could not rename this folder."},
+            )
+            return
+
+        self._audit(
+            "folder-renamed",
+            subject=subject,
+            folder=saved_name,
+            previousName=folder_name,
+        )
+        self._send_json(
+            200,
+            {
+                "subject": subject,
+                "folder": saved_name,
+                "previousFolder": folder_name,
+            },
+        )
 
     def _handle_create_folder(self) -> None:
         try:
@@ -493,6 +952,7 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        self._audit("folder-created", subject=subject, folder=saved_name)
         self._send_json(
             201,
             {"subject": subject, "folder": saved_name},
@@ -519,6 +979,12 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(500, {"error": "The folder could not be deleted."})
             return
 
+        self._audit(
+            "folder-deleted",
+            subject=subject,
+            folder=folder_name,
+            deletedDocuments=deleted_documents,
+        )
         self._send_json(
             200,
             {
@@ -538,17 +1004,19 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             title = payload.get("title")
             folder = payload.get("folder")
             description = payload.get("description", "")
+            subject = payload.get("subject")
             if not all(isinstance(value, str) for value in (
                 title, folder, description
-            )):
+            )) or not (subject is None or isinstance(subject, str)):
                 raise ValueError(
-                    "Title, folder, and description must be text."
+                    "Title, subject, folder, and description must be text."
                 )
             material = self.repository.update_material(
                 material_id,
                 title=title,
                 folder=folder,
                 description=description,
+                subject=subject,
             )
         except ValueError as error:
             self._send_json(400, {"error": str(error)})
@@ -561,6 +1029,11 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        self._audit(
+            "document-updated",
+            document=material.id,
+            title=material.title,
+        )
         self._send_json(200, {"material": material.to_json()})
 
     def _handle_delete_material(self, material_id: str) -> None:
@@ -577,19 +1050,28 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        self._audit(
+            "document-deleted",
+            document=material.id,
+            title=material.title,
+        )
         self._send_json(200, {"material": material.to_json()})
 
     def _handle_replace_pdf(self, material_id: str) -> None:
         try:
-            _, file_name, content = self._read_upload_form(
-                required_fields=(),
-                file_field_name="pdf",
-            )
-            material = self.repository.replace_pdf(
-                material_id,
-                file_name=file_name,
-                content=content,
-            )
+            with upload_slot():
+                _, file_name, content = self._read_upload_form(
+                    required_fields=(),
+                    file_field_name="pdf",
+                )
+                material = self.repository.replace_pdf(
+                    material_id,
+                    file_name=file_name,
+                    content=content,
+                )
+        except UploadBusyError:
+            self._send_upload_busy()
+            return
         except UploadTooLargeError as error:
             self._send_json(413, {"error": str(error)})
             return
@@ -601,7 +1083,46 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(500, {"error": "The PDF could not be replaced."})
             return
 
+        self._audit(
+            "document-file-replaced",
+            document=material.id,
+            title=material.title,
+        )
         self._send_json(200, {"material": material.to_json()})
+
+    def _send_upload_busy(self) -> None:
+        self._send_json(
+            503,
+            {
+                "error": (
+                    "Other uploads are still being processed. "
+                    "Try again in a moment."
+                )
+            },
+            headers={"Retry-After": "10"},
+        )
+
+    def _iter_body(self, content_length: int) -> Iterator[bytes]:
+        """Yield the request body, giving up on stalled or slow senders."""
+        deadline = (
+            time.monotonic()
+            + BODY_GRACE_SECONDS
+            + content_length / MIN_BODY_BYTES_PER_SECOND
+        )
+        remaining = content_length
+        try:
+            while remaining > 0:
+                if time.monotonic() > deadline:
+                    raise ValueError("The request took too long to arrive.")
+                chunk = self.rfile.read1(min(remaining, BODY_CHUNK_BYTES))
+                if not chunk:
+                    return
+                remaining -= len(chunk)
+                yield chunk
+        except (TimeoutError, ConnectionError) as error:
+            raise ValueError(
+                "The connection was interrupted before the request finished."
+            ) from error
 
     def _read_json_body(self) -> dict[str, object]:
         content_type = self.headers.get("Content-Type", "")
@@ -619,7 +1140,7 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
                 f"{MAX_JSON_REQUEST_BYTES // 1024} KiB."
             )
 
-        body = self.rfile.read(content_length)
+        body = b"".join(self._iter_body(content_length))
         if len(body) != content_length:
             raise ValueError("The JSON request was incomplete.")
         try:
@@ -634,17 +1155,21 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
 
     def _handle_upload(self, *, file_field_name: str = "file") -> None:
         try:
-            fields, file_name, content = self._read_upload_form(
-                file_field_name=file_field_name,
-            )
-            material = self.repository.add_pdf(
-                title=fields["title"],
-                subject=fields["subject"],
-                folder=fields["folder"],
-                description=fields.get("description", ""),
-                file_name=file_name,
-                content=content,
-            )
+            with upload_slot():
+                fields, file_name, content = self._read_upload_form(
+                    file_field_name=file_field_name,
+                )
+                material = self.repository.add_pdf(
+                    title=fields["title"],
+                    subject=fields["subject"],
+                    folder=fields["folder"],
+                    description=fields.get("description", ""),
+                    file_name=file_name,
+                    content=content,
+                )
+        except UploadBusyError:
+            self._send_upload_busy()
+            return
         except UploadTooLargeError as error:
             self._send_json(413, {"error": str(error)})
             return
@@ -659,6 +1184,13 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        self._audit(
+            "document-uploaded",
+            document=material.id,
+            title=material.title,
+            subject=material.subject,
+            folder=material.folder,
+        )
         self._send_json(201, {"material": material.to_json()})
 
     def _read_upload_form(
@@ -685,19 +1217,24 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
                 "The upload request is larger than the allowed PDF size."
             )
 
-        body = self.rfile.read(content_length)
-        if len(body) != content_length:
-            raise ValueError(
-                "The upload request ended before the file was complete."
-            )
-
-        message = BytesParser(policy=email_policy).parsebytes(
+        # Feed the parser as data arrives so the raw body is never held
+        # in memory alongside the parsed form.
+        parser = BytesFeedParser(policy=email_policy)
+        parser.feed(
             (
                 f"Content-Type: {content_type}\r\n"
                 "MIME-Version: 1.0\r\n\r\n"
             ).encode("ascii")
-            + body
         )
+        received = 0
+        for chunk in self._iter_body(content_length):
+            received += len(chunk)
+            parser.feed(chunk)
+        if received != content_length:
+            raise ValueError(
+                "The upload request ended before the file was complete."
+            )
+        message = parser.close()
         if not message.is_multipart():
             raise ValueError("The upload form is malformed.")
 
@@ -755,18 +1292,80 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
 
         encoded_name = quote(material.file_name, safe="")
         with file_obj:
-            self.send_response(200)
+            file_stat = os.fstat(file_obj.fileno())
+            size = file_stat.st_size
+            etag = f'"{file_stat.st_mtime_ns:x}-{size:x}"'
+            # The PDF viewer must not inherit the page content policy.
+            self._serving_document = True
+
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+
+            start, end, status = 0, size - 1, 200
+            range_header = self.headers.get("Range")
+            if range_header and self.headers.get("If-Range", etag) == etag:
+                try:
+                    span = parse_byte_range(range_header, size)
+                except RangeNotSatisfiableError:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if span is not None:
+                    start, end = span
+                    status = 206
+
+            self.send_response(status)
             self.send_header("Content-Type", "application/pdf")
-            self.send_header("Content-Length", str(file_path.stat().st_size))
+            self.send_header("Content-Length", str(end - start + 1))
+            if status == 206:
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{end}/{size}"
+                )
+            self.send_header("Accept-Ranges", "bytes")
             self.send_header(
                 "Content-Disposition",
                 f"inline; filename*=UTF-8''{encoded_name}",
             )
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "no-store")
+            # Browsers keep a copy but re-check it, so a replaced PDF is
+            # picked up at once and an unchanged one is not downloaded again.
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            while chunk := file_obj.read(64 * 1024):
-                self.wfile.write(chunk)
+
+            file_obj.seek(start)
+            remaining = end - start + 1
+            try:
+                while remaining > 0:
+                    chunk = file_obj.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (ConnectionError, TimeoutError):
+                # The reader closed the tab or stalled; nothing to report.
+                self.close_connection = True
+
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Referrer-Policy", "strict-origin-when-cross-origin"
+        )
+        if not self._serving_document:
+            self.send_header(
+                "Content-Security-Policy", CONTENT_SECURITY_POLICY
+            )
+        if COOKIE_SECURE:
+            self.send_header(
+                "Strict-Transport-Security", "max-age=31536000"
+            )
+        super().end_headers()
 
     def _send_json(
         self,
@@ -782,8 +1381,12 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionError, TimeoutError):
+            # The client already went away; there is no one to answer.
+            self.close_connection = True
 
 
 def parse_args() -> argparse.Namespace:
@@ -809,9 +1412,29 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    if not DATA_FILE.exists() and DATA_FILE != DEFAULT_DATA_FILE:
+    if args.host not in LOOPBACK_HOSTS and not (
+        configured_teacher_username and configured_teacher_password
+    ):
+        raise SystemExit(
+            "Refusing to serve on a non-local interface with the built-in "
+            "demo credentials. Set CS_PORTAL_TEACHER_USERNAME and "
+            "CS_PORTAL_TEACHER_PASSWORD first."
+        )
+    if DATA_FILE.resolve() == SEED_DATA_FILE.resolve():
+        raise SystemExit(
+            "CS_PORTAL_DATA_FILE must not point at the seed catalog "
+            f"({SEED_DATA_FILE}); choose another path."
+        )
+    if not DATA_FILE.exists():
         DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(DEFAULT_DATA_FILE, DATA_FILE)
+        shutil.copyfile(SEED_DATA_FILE, DATA_FILE)
+    if REQUIRE_CONFIGURED_CREDENTIALS and not ALLOWED_PUBLIC_ORIGINS:
+        print(
+            "WARNING: CS_PORTAL_ALLOWED_ORIGINS is not set, so sign-in and "
+            "every content change from the website will be refused. Set it "
+            "to the website's HTTPS origin.",
+            flush=True,
+        )
     repository = PortalRepository(DATA_FILE, UPLOAD_ROOT)
     teacher_accounts = TeacherAccountStore(
         TEACHER_ACCOUNTS_FILE,
@@ -821,11 +1444,13 @@ def main() -> None:
         PortalRequestHandler,
         repository=repository,
         teacher_accounts=teacher_accounts,
+        sessions=SessionStore(SESSIONS_FILE, SESSION_DURATION_SECONDS),
+        audit_log=AuditLog(AUDIT_LOG_FILE),
     )
     server = None
     for port in range(args.port, args.port + 101):
         try:
-            server = ThreadingHTTPServer((args.host, port), handler)
+            server = BoundedThreadingHTTPServer((args.host, port), handler)
             break
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
@@ -836,7 +1461,7 @@ def main() -> None:
         )
 
     actual_port = server.server_address[1]
-    print(f"CS Core Portal: http://{args.host}:{actual_port}")
+    print(f"CS Core Portal: http://{args.host}:{actual_port}", flush=True)
     print("Uploads are stored locally. Press Ctrl+C to stop.")
     try:
         server.serve_forever()

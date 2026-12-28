@@ -1,7 +1,11 @@
-data/.teachers-*.tmp
+data/catalog.json
+data/.*.tmp
 data/teachers.json
 .env*
 !.env.example
 .vercel/
 node_modules/
 storage/documents/
+__pycache__/
+data/sessions.json
+data/audit.log
