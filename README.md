@@ -65,6 +65,22 @@ can take about a minute), the study library shows the bundled copy in
 library when it answers. Fonts are served from `public/fonts/` (SIL Open Font
 License), so pages make no third-party requests.
 
+## Reading, saving and offline use
+
+- **Reader:** documents stored on this site open in a built-in reader
+  (`public/reader.js`, drawing with the self-hosted PDF.js files in
+  `public/vendor/pdfjs/`, version 4.10.38). It remembers the last page.
+  Documents hosted elsewhere still open in a new tab.
+- **Saved, read, continue reading:** kept in the browser's local storage by
+  `public/library.js`. There are no student accounts, so the shelf belongs
+  to one browser on one device.
+- **Offline:** `public/sw.js` keeps the pages, scripts and fonts, and the
+  page keeps the last library listing. Starring a document also stores its
+  PDF for offline reading; removing the star deletes that copy. Bump
+  `SHELL_CACHE` in `public/sw.js` only if a cached file must be thrown away.
+- **Install:** `public/manifest.webmanifest` and `public/icons/` make the
+  site installable; browsers that support it show an "Install app" button.
+
 ## Tests
 
 The tests use only the Python standard library:

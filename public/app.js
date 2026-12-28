@@ -16,6 +16,12 @@ const ICONS = {
   download: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>',
   folder: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>',
   chevron: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
+  star: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.800-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.800z"/></svg>',
+  check: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.500L19 7.5"/></svg>',
+  back: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>',
+  minus: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>',
+  plus: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>',
+  book: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.500C10 5 7 4.5 4 5v13c3-.500 6 0 8 1.5 2-1.5 5-2 8-1.500V5c-3-.500-6 0-8 1.500zM12 6.500v13"/></svg>',
   enter: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6v6a2 2 0 0 1-2 2H6M10 10l-4 4 4 4"/></svg>',
 };
 
@@ -32,7 +38,14 @@ function escapeHtml(value) {
   });
 }
 
+// Neighbouring subjects get clearly different colours.
+const SUBJECT_HUES = [232, 158, 24, 328, 196, 268, 44, 350];
+
 function subjectHue(subject) {
+  const position = catalog
+    ? catalog.subjects.findIndex((entry) => entry.name === subject.name)
+    : -1;
+  if (position >= 0) return SUBJECT_HUES[position % SUBJECT_HUES.length];
   const identity = subject.code || subject.name;
   let hash = 0;
   for (const character of identity) {
@@ -77,6 +90,24 @@ function subjectDocuments(subjectName) {
   );
 }
 
+function findDocument(id) {
+  return catalog.materials.find((item) => item.id === id);
+}
+
+// Files this site stores open in the built-in reader; anything hosted
+// elsewhere opens in a new tab, because the page may not fetch it.
+function canRead(item) {
+  return item.pdfUrl.startsWith("/");
+}
+
+function readerUrl(item) {
+  return "/?doc=" + encodeURIComponent(item.id);
+}
+
+function readCount(documents) {
+  return documents.filter((item) => Library.isRead(item.id)).length;
+}
+
 function findSubject(name) {
   return catalog.subjects.find((subject) => subject.name === name);
 }
@@ -101,48 +132,83 @@ function matchesSearch(query, values) {
 function renderCatalogNotice() {
   if (catalogSource === "live") return "";
   return catalogSource === "saved"
-    ? '<div class="catalog-notice" role="status"><span>Showing a saved copy of the library while the live library starts up. The latest documents will appear shortly.</span></div>'
+    ? '<div class="catalog-notice" role="status"><span>' + (navigator.onLine === false
+      ? "You are offline. Documents you saved still open; the rest need a connection."
+      : "Showing a saved copy of the library while the live library starts up. The latest documents will appear shortly.") + "</span></div>"
     : '<div class="catalog-notice" role="status"><span>The live library could not be reached, so this saved copy may be out of date.</span><button type="button" data-retry-catalog>Try again</button></div>';
 }
 
-function renderDocumentRow(document, { showLocation = false } = {}) {
-  const added = formatDate(document.createdAt);
+function documentState(item) {
+  return (Library.isSaved(item.id) ? " data-saved" : "") +
+    (Library.isRead(item.id) ? " data-read" : "") +
+    (OfflineShelf.has(item) ? " data-offline" : "");
+}
+
+function renderSaveButton(item, extraClass = "") {
+  const saved = Library.isSaved(item.id);
+  return '<button class="btn btn-icon doc-save' + extraClass +
+    '" type="button" data-save-doc="' + escapeHtml(item.id) +
+    '" aria-pressed="' + saved + '" aria-label="Save ' + escapeHtml(item.title) +
+    (OfflineShelf.canKeep(item) ? " for offline reading" : "") +
+    '" title="' + (saved ? "Remove from saved" : "Save") + '">' +
+    ICONS.star + "</button>";
+}
+
+function renderDocumentRow(item, { showLocation = false } = {}) {
+  const added = formatDate(item.createdAt);
   const location = showLocation
-    ? "<span>" + escapeHtml(document.subject) + " / " +
-      escapeHtml(document.folder) + "</span>"
+    ? "<span>" + escapeHtml(item.subject) + " / " +
+      escapeHtml(item.folder) + "</span>"
     : "";
+  const readable = canRead(item);
   // Only files this site stores can be offered as a direct download.
-  const download = document.pdfUrl.startsWith("/")
-    ? '<a class="btn btn-icon" href="' + escapeHtml(document.pdfUrl) +
-      '" download="' + escapeHtml(document.fileName) +
-      '" aria-label="Download ' + escapeHtml(document.title) +
+  const download = readable
+    ? '<a class="btn btn-icon" href="' + escapeHtml(item.pdfUrl) +
+      '" download="' + escapeHtml(item.fileName) +
+      '" aria-label="Download ' + escapeHtml(item.title) +
       '" title="Download">' + ICONS.download + "</a>"
     : "";
+  const titleLink = readable
+    ? '<a href="' + escapeHtml(readerUrl(item)) + '" data-nav>'
+    : '<a href="' + escapeHtml(item.pdfUrl) +
+      '" target="_blank" rel="noopener noreferrer">';
   return [
-    '<article class="doc-row">',
+    '<article class="doc-row" data-doc-id="' + escapeHtml(item.id) + '"' +
+      documentState(item) + ">",
     '<span class="doc-icon" aria-hidden="true">PDF</span>',
     "<div>",
-    '<h3 class="doc-title"><a href="' + escapeHtml(document.pdfUrl) +
-      '" target="_blank" rel="noopener noreferrer">' +
-      escapeHtml(document.title) + "</a></h3>",
-    document.description
-      ? '<p class="doc-desc">' + escapeHtml(document.description) + "</p>"
+    '<div class="doc-headline"><h3 class="doc-title">' + titleLink +
+      escapeHtml(item.title) + "</a></h3>" +
+      '<span class="doc-flag doc-flag-read">' + ICONS.check + "Read</span>" +
+      '<span class="doc-flag doc-flag-offline">Offline</span></div>',
+    item.description
+      ? '<p class="doc-desc">' + escapeHtml(item.description) + "</p>"
       : "",
     '<p class="doc-meta">' + location +
-      "<span>" + escapeHtml(document.fileName) + "</span>" +
-      "<span>" + formatSize(document.fileSize) + "</span>" +
+      "<span>" + escapeHtml(item.fileName) + "</span>" +
+      "<span>" + formatSize(item.fileSize) + "</span>" +
       (added ? "<span>Added " + escapeHtml(added) + "</span>" : "") + "</p>",
     "</div>",
-    '<div class="doc-actions">' + download +
-      '<a class="btn" href="' + escapeHtml(document.pdfUrl) +
-      '" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true">Open ' +
-      ICONS.open + "</a></div>",
+    '<div class="doc-actions">' + renderSaveButton(item) + download +
+      '<a class="btn" href="' + escapeHtml(item.pdfUrl) +
+      '" target="_blank" rel="noopener noreferrer" aria-label="Open ' +
+      escapeHtml(item.title) + ' in a new tab">' +
+      (readable ? "New tab " : "Open ") + ICONS.open + "</a></div>",
     "</article>",
   ].join("");
 }
 
+function renderProgress(documents) {
+  const read = readCount(documents);
+  if (!documents.length || !read) return "";
+  return '<span class="read-progress" style="--done:' +
+    (read / documents.length).toFixed(3) + '"><i></i></span>';
+}
+
 function renderSubjectCard(subject) {
-  const documentCount = subjectDocuments(subject.name).length;
+  const documents = subjectDocuments(subject.name);
+  const documentCount = documents.length;
+  const read = readCount(documents);
   return [
     '<a class="subject-card" href="' + escapeHtml(subjectUrl(subject)) +
       '" data-nav data-spot data-tilt data-reveal style="--hue:' +
@@ -156,7 +222,9 @@ function renderSubjectCard(subject) {
         : "") + "</div>",
     '<span class="subject-card-foot"><span>' +
       plural(subject.folders.length, "folder") + " · " +
-      plural(documentCount, "document") + "</span>" + ICONS.arrow + "</span>",
+      plural(documentCount, "document") +
+      (read ? " · " + read + " read" : "") + "</span>" + ICONS.arrow + "</span>",
+    renderProgress(documents),
     "</a>",
   ].join("");
 }
@@ -214,6 +282,38 @@ function renderTeacherBand() {
   ].join("");
 }
 
+function renderContinueReading() {
+  const last = Library.lastOpened();
+  const item = last && findDocument(last.id);
+  if (!item || !canRead(item)) return "";
+  const subject = findSubject(item.subject);
+  const done = last.pages ? Math.min(last.page / last.pages, 1) : 0;
+  return [
+    '<a class="continue-card" href="' + escapeHtml(readerUrl(item)) +
+      '" data-nav data-spot data-reveal style="--hue:' +
+      (subject ? subjectHue(subject) : 232) + '">',
+    '<span class="continue-icon" aria-hidden="true">' + ICONS.book + "</span>",
+    '<span class="continue-copy"><small>Continue reading</small><strong>' +
+      escapeHtml(item.title) + "</strong><span>" + escapeHtml(item.subject) +
+      " / " + escapeHtml(item.folder) + " · page " + last.page + " of " +
+      last.pages + "</span></span>",
+    '<span class="read-progress" style="--done:' + done.toFixed(3) + '"><i></i></span>',
+    '<span class="continue-go" aria-hidden="true">Resume ' + ICONS.arrow + "</span>",
+    "</a>",
+  ].join("");
+}
+
+function renderSavedSection() {
+  const saved = Library.savedIds().map(findDocument).filter(Boolean);
+  if (!saved.length) return "";
+  return '<section class="section" aria-labelledby="saved-title">' +
+    '<div class="section-head"><h2 id="saved-title">Saved</h2><p>' +
+    saved.length + " on this device</p></div>" +
+    '<div class="doc-list">' +
+    saved.map((item) => renderDocumentRow(item, { showLocation: true })).join("") +
+    "</div></section>";
+}
+
 function searchExamples() {
   const names = [];
   catalog.subjects.forEach((subject) => {
@@ -257,12 +357,14 @@ function renderHome() {
       '<span><strong data-count="' + count + '">' + count + "</strong>" +
       label + "</span>").join("") + "</p>",
     "</section>",
+    renderContinueReading(),
     '<section class="section" aria-labelledby="subjects-title">',
     '<div class="section-head"><h2 id="subjects-title">Subjects</h2><p>' +
       catalog.subjects.length + " total</p></div>",
     '<div class="subject-grid">' +
       catalog.subjects.map(renderSubjectCard).join("") + "</div>",
     "</section>",
+    '<div id="saved-section">' + renderSavedSection() + "</div>",
     recent.length
       ? '<section class="section" aria-labelledby="recent-title">' +
         '<div class="section-head"><h2 id="recent-title">Recently added</h2><p>Latest ' +
@@ -328,7 +430,10 @@ function renderSubject(subject, query = "") {
         : "") +
       '<p class="subject-head-meta"><span>' + escapeHtml(subject.code) +
       "</span><span>" + plural(subject.folders.length, "folder") +
-      "</span><span>" + plural(documents.length, "document") + "</span></p>" +
+      "</span><span>" + plural(documents.length, "document") + "</span>" +
+      (readCount(documents)
+        ? "<span>" + readCount(documents) + " read</span>"
+        : "") + "</p>" + renderProgress(documents) +
       "</div></header>",
     '<div class="subject-layout">',
     subject.folders.length
@@ -394,10 +499,167 @@ function currentSubject() {
   return name ? findSubject(name) : null;
 }
 
+// ---------- Reader page ----------
+
+function renderReaderPage(item) {
+  const subject = findSubject(item.subject);
+  const folderIndex = subject ? subject.folders.indexOf(item.folder) : -1;
+  const backUrl = subject
+    ? subjectUrl(subject, folderIndex >= 0 ? folderIndex : undefined)
+    : "/";
+  const read = Library.isRead(item.id);
+  document.title = item.title + " — CS Core Portal";
+  app.innerHTML = [
+    '<div class="reader" data-doc-id="' + escapeHtml(item.id) + '"' +
+      documentState(item) + ' style="--hue:' +
+      (subject ? subjectHue(subject) : 232) + '">',
+    '<div class="reader-bar"><div class="reader-bar-inner">',
+    '<a class="btn btn-ghost btn-icon" href="' + escapeHtml(backUrl) +
+      '" data-nav aria-label="Back to ' + escapeHtml(item.subject) +
+      '" title="Back">' + ICONS.back + "</a>",
+    '<div class="reader-title"><h1 id="reader-title" tabindex="-1">' +
+      escapeHtml(item.title) + "</h1><p>" + escapeHtml(item.subject) + " / " +
+      escapeHtml(item.folder) +
+      '<span class="doc-flag doc-flag-offline">Offline</span></p></div>',
+    '<div class="reader-tools">',
+    '<div class="reader-group"><button class="btn btn-ghost btn-icon" type="button" data-reader-zoom="-1" aria-label="Zoom out" title="Zoom out" disabled>' +
+      ICONS.minus + '</button><span class="reader-zoom" data-reader-zoom-label aria-live="polite">100%</span>' +
+      '<button class="btn btn-ghost btn-icon" type="button" data-reader-zoom="1" aria-label="Zoom in" title="Zoom in" disabled>' +
+      ICONS.plus + "</button></div>",
+    '<label class="reader-group reader-pages"><span class="visually-hidden">Page</span>' +
+      '<input type="number" inputmode="numeric" min="1" value="1" data-reader-page disabled>' +
+      '<span aria-hidden="true">/</span><span data-reader-total>–</span></label>',
+    '<button class="btn reader-read" type="button" data-read-toggle aria-pressed="' +
+      read + '">' + ICONS.check + '<span data-read-label>' +
+      (read ? "Read" : "Mark as read") + "</span></button>",
+    renderSaveButton(item),
+    '<a class="btn btn-icon hide-sm" href="' + escapeHtml(item.pdfUrl) +
+      '" download="' + escapeHtml(item.fileName) + '" aria-label="Download" title="Download">' +
+      ICONS.download + "</a>",
+    "</div></div>",
+    '<div class="reader-progress" data-reader-progress aria-hidden="true"><i></i></div></div>',
+    '<div class="reader-stage" data-reader-stage aria-busy="true">' +
+      '<div class="reader-page reader-loading"><span>Opening document…</span></div></div>',
+    "</div>",
+  ].join("");
+
+  const saved = Library.progress(item.id);
+  openReader(item, app.querySelector(".reader"), {
+    startPage: saved?.page || 1,
+    onPage(page, pages) {
+      Library.setProgress(item.id, page, pages);
+      // Reaching the last page counts as having read the document.
+      if (page === pages && !Library.isRead(item.id)) Library.setRead(item.id, true);
+    },
+    onError(error) {
+      console.error("Could not open the document:", error);
+      const stage = app.querySelector("[data-reader-stage]");
+      if (!stage) return;
+      stage.removeAttribute("aria-busy");
+      stage.innerHTML = '<section class="state-card"><h2 class="state-title">This document could not be opened</h2>' +
+        '<p class="state-message">' + (navigator.onLine === false
+          ? "You are offline and this document has not been saved to this device."
+          : "The file may have been removed, or the library is still starting up.") +
+        '</p><p class="state-message"><a class="btn btn-primary" href="' +
+        escapeHtml(item.pdfUrl) + '" target="_blank" rel="noopener noreferrer">Open in a new tab ' +
+        ICONS.open + "</a></p></section>";
+    },
+  });
+}
+
+// Shows the saved / read / offline state on every row for one document
+// without redrawing the page.
+function updateDocumentStates() {
+  document.querySelectorAll("[data-doc-id]").forEach((element) => {
+    const item = findDocument(element.dataset.docId);
+    if (!item) return;
+    element.toggleAttribute("data-saved", Library.isSaved(item.id));
+    element.toggleAttribute("data-read", Library.isRead(item.id));
+    element.toggleAttribute("data-offline", OfflineShelf.has(item));
+  });
+  document.querySelectorAll("[data-save-doc]").forEach((button) => {
+    const saved = Library.isSaved(button.dataset.saveDoc);
+    button.setAttribute("aria-pressed", String(saved));
+    button.title = saved ? "Remove from saved" : "Save";
+  });
+  document.querySelectorAll("[data-read-toggle]").forEach((button) => {
+    const id = button.closest("[data-doc-id]")?.dataset.docId;
+    const read = Boolean(id) && Library.isRead(id);
+    button.setAttribute("aria-pressed", String(read));
+    button.querySelector("[data-read-label]").textContent = read ? "Read" : "Mark as read";
+  });
+  const savedSection = document.querySelector("#saved-section");
+  if (savedSection) {
+    // Rebuild only when the list itself changed, so focus stays put.
+    const shown = [...savedSection.querySelectorAll("[data-doc-id]")]
+      .map((row) => row.dataset.docId).join("|");
+    if (shown !== Library.savedIds().filter(findDocument).join("|")) {
+      savedSection.innerHTML = renderSavedSection();
+    }
+  }
+}
+
+let toastTimer = 0;
+
+function showToast(message) {
+  let toast = document.querySelector(".toast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.className = "toast";
+    toast.setAttribute("role", "status");
+    document.body.append(toast);
+  }
+  toast.textContent = message;
+  toast.classList.add("is-visible");
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toast.classList.remove("is-visible"), 3200);
+}
+
+async function toggleSaved(id) {
+  const item = findDocument(id);
+  if (!item) return;
+  const saved = Library.setSaved(id);
+  if (!saved) {
+    await OfflineShelf.drop(item);
+    updateDocumentStates();
+    showToast("Removed from saved");
+    return;
+  }
+  if (!OfflineShelf.canKeep(item)) {
+    showToast("Saved");
+    return;
+  }
+  showToast("Saved. Downloading for offline reading…");
+  try {
+    await OfflineShelf.keep(item);
+    // The reader may have removed it again while it was downloading.
+    if (!Library.isSaved(id)) await OfflineShelf.drop(item);
+    updateDocumentStates();
+    if (Library.isSaved(id)) showToast("Saved and ready to read offline");
+  } catch (error) {
+    showToast("Saved, but the offline copy could not be downloaded");
+  }
+}
+
 function renderRoute({ query = "" } = {}) {
-  const requested = new URLSearchParams(window.location.search).get("subject");
+  closeReader();
+  const parameters = new URLSearchParams(window.location.search);
+  const requested = parameters.get("subject");
+  const requestedDocument = parameters.get("doc");
+  const item = requestedDocument ? findDocument(requestedDocument) : null;
   const subject = currentSubject();
-  if (subject) {
+  if (item && canRead(item)) {
+    renderReaderPage(item);
+  } else if (requestedDocument) {
+    document.title = "Document not found — CS Core Portal";
+    app.innerHTML = [
+      '<div class="page"><section class="state-card">',
+      '<h1 class="state-title" tabindex="-1">Document not found</h1>',
+      '<p class="state-message">This document is not in the library. It may have been moved or removed.</p>',
+      '<p class="state-message"><a class="btn btn-primary" href="/" data-nav>Back to the library</a></p>',
+      "</section></div>",
+    ].join("");
+  } else if (subject) {
     renderSubject(subject, query);
   } else if (requested) {
     document.title = "Subject not found — CS Core Portal";
@@ -436,6 +698,10 @@ function navigate(url) {
 
 // Re-renders around the reader: same page and the same filter text.
 function refreshPortal() {
+  if (activeReader && findDocument(app.querySelector(".reader")?.dataset.docId)) {
+    updateDocumentStates();
+    return;
+  }
   const filter = document.querySelector("#subject-filter");
   const wasTyping = document.activeElement === filter;
   renderRoute({ query: filter?.value || "" });
@@ -537,7 +803,11 @@ function choosePaletteItem(item) {
   if (!item) return;
   palette.close();
   if (item.type === "document") {
-    window.open(item.document.pdfUrl, "_blank", "noopener,noreferrer");
+    if (canRead(item.document)) {
+      navigate(readerUrl(item.document));
+    } else {
+      window.open(item.document.pdfUrl, "_blank", "noopener,noreferrer");
+    }
   } else {
     navigate(subjectUrl(item.subject, item.folderIndex));
   }
@@ -621,6 +891,26 @@ function bindPortalEvents() {
       openPalette();
       return;
     }
+    const saveButton = event.target.closest("[data-save-doc]");
+    if (saveButton) {
+      toggleSaved(saveButton.dataset.saveDoc);
+      return;
+    }
+    const readButton = event.target.closest("[data-read-toggle]");
+    if (readButton) {
+      const id = readButton.closest("[data-doc-id]")?.dataset.docId;
+      if (id) Library.setRead(id);
+      return;
+    }
+    const zoomButton = event.target.closest("[data-reader-zoom]");
+    if (zoomButton) {
+      readerZoomStep(Number(zoomButton.dataset.readerZoom));
+      return;
+    }
+    if (event.target.closest("[data-install-app]")) {
+      installPrompt?.prompt();
+      return;
+    }
     if (event.target.closest("[data-retry-catalog]")) {
       catalogSource = "saved";
       refreshPortal();
@@ -648,6 +938,20 @@ function bindPortalEvents() {
     }
   });
 
+  document.addEventListener("change", (event) => {
+    if (event.target instanceof Element && event.target.matches("[data-reader-page]")) {
+      readerGoToPage(Number(event.target.value));
+      event.target.blur();
+    }
+  });
+
+  document.addEventListener("library-change", updateDocumentStates);
+
+  // Back online: fetch the live library again straight away.
+  window.addEventListener("online", () => {
+    if (catalogSource !== "live") retryLiveCatalog(0, 0);
+  });
+
   window.addEventListener("popstate", () => {
     renderRoute();
     if (window.location.hash) {
@@ -671,7 +975,16 @@ async function fetchCatalog(url, timeoutMs) {
   return data;
 }
 
-function retryLiveCatalog(attempt) {
+// A fresh live catalog: remember it for offline visits and drop shelf
+// entries for documents that no longer exist.
+function acceptLiveCatalog(data) {
+  catalog = data;
+  catalogSource = "live";
+  CatalogCopy.store(data);
+  Library.prune(data.materials.map((item) => item.id));
+}
+
+function retryLiveCatalog(attempt, delay) {
   if (attempt >= LIVE_CATALOG_RETRY_DELAYS_MS.length) {
     catalogSource = "offline";
     refreshPortal();
@@ -680,13 +993,13 @@ function retryLiveCatalog(attempt) {
   window.setTimeout(async () => {
     try {
       // A sleeping server can take about a minute to answer its first request.
-      catalog = await fetchCatalog("/api/catalog", 60000);
-      catalogSource = "live";
+      if (catalogSource === "live") return;
+      acceptLiveCatalog(await fetchCatalog("/api/catalog", 60000));
       refreshPortal();
     } catch {
       retryLiveCatalog(attempt + 1);
     }
-  }, LIVE_CATALOG_RETRY_DELAYS_MS[attempt]);
+  }, delay ?? LIVE_CATALOG_RETRY_DELAYS_MS[attempt]);
 }
 
 async function loadCatalog() {
@@ -694,13 +1007,15 @@ async function loadCatalog() {
     '<div class="skeleton"></div>'.repeat(6) + "</div></div>";
 
   try {
+    await OfflineShelf.load();
     try {
-      catalog = await fetchCatalog("/api/catalog", LIVE_CATALOG_TIMEOUT_MS);
-      catalogSource = "live";
+      acceptLiveCatalog(await fetchCatalog("/api/catalog", LIVE_CATALOG_TIMEOUT_MS));
     } catch {
-      // The server may be waking up, or this is a static-only deployment.
-      // Show the bundled copy now and keep trying for the live library.
-      catalog = await fetchCatalog("/catalog.json", LIVE_CATALOG_TIMEOUT_MS);
+      // The server may be waking up, the reader may be offline, or this is
+      // a static-only deployment. Show the last library this browser saw,
+      // or the bundled copy, and keep trying for the live one.
+      catalog = await CatalogCopy.read() ||
+        await fetchCatalog("/catalog.json", LIVE_CATALOG_TIMEOUT_MS);
       catalogSource = "saved";
       retryLiveCatalog(0);
     }
@@ -889,6 +1204,31 @@ function renderLogin() {
       toggle.hidden = !session.registrationEnabled;
     })
     .catch(() => {});
+}
+
+// ---------- Install and offline ----------
+
+let installPrompt = null;
+
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  document.querySelectorAll("[data-install-app]").forEach((button) => {
+    button.hidden = false;
+  });
+});
+
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  document.querySelectorAll("[data-install-app]").forEach((button) => {
+    button.hidden = true;
+  });
+});
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch((error) => {
+    console.warn("Offline support is unavailable:", error);
+  });
 }
 
 if (isLoginPage) {
