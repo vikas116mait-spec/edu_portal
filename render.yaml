@@ -24,3 +24,18 @@ services:
         sync: false
       - key: CS_PORTAL_TEACHER_PASSWORD
         sync: false
+      # Optional: keep the catalog, teacher accounts and PDFs in an
+      # S3-compatible bucket so they survive restarts (see the README).
+      # Set the first four together, or leave all of them empty.
+      - key: CS_PORTAL_S3_ENDPOINT
+        sync: false
+      - key: CS_PORTAL_S3_BUCKET
+        sync: false
+      - key: CS_PORTAL_S3_ACCESS_KEY_ID
+        sync: false
+      - key: CS_PORTAL_S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: CS_PORTAL_S3_REGION
+        sync: false
+      - key: CS_PORTAL_S3_PREFIX
+        sync: false

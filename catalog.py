@@ -78,6 +78,9 @@ class Material:
     file_size: int
     pdf_url: str
     created_at: str
+    # Optional extras for nicer listings. 0 and "" mean "not known".
+    page_count: int = 0
+    cover_url: str = ""
 
     @classmethod
     def from_json(cls, value: object) -> Material:
@@ -87,6 +90,19 @@ class Material:
             raise ValueError("material.fileSize must be an integer")
         if file_size < 0:
             raise ValueError("material.fileSize cannot be negative")
+        page_count = data.get("pageCount", 0)
+        if isinstance(page_count, bool) or not isinstance(page_count, int):
+            raise ValueError("material.pageCount must be an integer")
+        if page_count < 0:
+            raise ValueError("material.pageCount cannot be negative")
+        cover_url = data.get("coverUrl", "")
+        if not isinstance(cover_url, str):
+            raise ValueError("material.coverUrl must be a string")
+        # A cover is always a picture this site serves itself.
+        if cover_url and (
+            not cover_url.startswith("/") or cover_url.startswith("//")
+        ):
+            raise ValueError("material.coverUrl must be a path on this site")
         return cls(
             id=_string(data, "id", "material"),
             title=_string(data, "title", "material"),
@@ -97,10 +113,12 @@ class Material:
             file_size=file_size,
             pdf_url=_string(data, "pdfUrl", "material"),
             created_at=_string(data, "createdAt", "material"),
+            page_count=page_count,
+            cover_url=cover_url,
         )
 
     def to_json(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "id": self.id,
             "title": self.title,
             "subject": self.subject,
@@ -111,6 +129,11 @@ class Material:
             "pdfUrl": self.pdf_url,
             "createdAt": self.created_at,
         }
+        if self.page_count:
+            payload["pageCount"] = self.page_count
+        if self.cover_url:
+            payload["coverUrl"] = self.cover_url
+        return payload
 
 
 @dataclass(frozen=True)

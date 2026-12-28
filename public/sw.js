@@ -1,5 +1,8 @@
 // Service worker: lets the library open without a connection.
-// - Pages, styles and scripts: fresh from the network, cached copy as fallback.
+// - Pages, styles and scripts: fresh from the network, with the cached copy
+//   as fallback.
+// - Cover pictures of uploads: the cached copy first, because a picture
+//   that changes gets a new address.
 // - Saved PDFs: served from the reader's offline shelf when present.
 // - Sign-in, the content manager and every other API call: never touched.
 
@@ -9,12 +12,14 @@ const KEEP = new Set([SHELL_CACHE, DOCUMENT_CACHE, "portal-catalog-v1"]);
 const SHELL_FILES = [
   "/",
   "/site.css",
+  "/home.css",
   "/fonts.css",
   "/theme.js",
   "/art.js",
   "/effects.js",
   "/library.js",
   "/reader.js",
+  "/home.js",
   "/app.js",
   "/catalog.json",
   "/favicon.svg",
@@ -60,6 +65,17 @@ async function networkFirst(request, fallbackUrl) {
   }
 }
 
+async function cachedFirst(request) {
+  const cache = await caches.open(SHELL_CACHE);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response.ok && response.type === "basic") {
+    cache.put(request, response.clone());
+  }
+  return response;
+}
+
 async function savedDocumentFirst(request) {
   const cache = await caches.open(DOCUMENT_CACHE);
   const cached = await cache.match(new URL(request.url).pathname);
@@ -72,8 +88,15 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith("/api/files/")) {
+  // Documents: uploads under /api/files/ and the notes shipped with the site.
+  if (url.pathname.startsWith("/api/files/") ||
+      (url.pathname.startsWith("/starter/") && url.pathname.endsWith(".pdf"))) {
     event.respondWith(savedDocumentFirst(request));
+    return;
+  }
+  // Cover pictures of uploaded documents, so the shelf has them offline.
+  if (url.pathname.startsWith("/api/covers/")) {
+    event.respondWith(cachedFirst(request));
     return;
   }
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin") ||

@@ -13,23 +13,28 @@
     <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/site.css" />
+    <link rel="stylesheet" href="/home.css" />
     <script src="/theme.js"></script>
     <script src="/art.js" defer></script>
     <script src="/effects.js" defer></script>
     <script src="/library.js" defer></script>
     <script src="/reader.js" defer></script>
+    <script src="/home.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#app">Skip to content</a>
     <header class="topbar">
       <div class="topbar-inner">
-        <a class="brand" href="/" aria-label="CS Core Portal home">
+        <a class="brand" href="/" data-nav aria-label="CS Core Portal home">
           <span class="brand-mark" aria-hidden="true">CS</span>
           <span class="brand-name">Core Portal</span>
         </a>
         <nav class="topbar-nav" aria-label="Main navigation">
-          <a class="topbar-link" href="/" aria-current="page">Library</a>
+          <a class="topbar-link" href="/" data-nav>Library</a>
+          <a class="topbar-link" href="/#subjects" data-nav>Subjects</a>
+          <a class="topbar-link" href="/#features" data-nav>Features</a>
+          <a class="topbar-link" href="/#faq" data-nav>Questions</a>
         </nav>
         <span class="topbar-spacer"></span>
         <button class="search-trigger" type="button" data-open-search aria-label="Search the library">
@@ -54,9 +59,40 @@
     <main id="app" tabindex="-1"></main>
 
     <footer class="site-footer">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="/" data-nav aria-label="CS Core Portal home">
+            <span class="brand-mark" aria-hidden="true">CS</span>
+            <span class="brand-name">Core Portal</span>
+          </a>
+          <p>A free study library for computer science students. Read in the browser, save for offline, pick up where you stopped.</p>
+        </div>
+        <nav aria-label="Subjects">
+          <h2>Subjects</h2>
+          <ul data-footer-subjects>
+            <li><a href="/#subjects" data-nav>All subjects</a></li>
+          </ul>
+        </nav>
+        <nav aria-label="Explore">
+          <h2>Explore</h2>
+          <ul>
+            <li><a href="/#latest" data-nav>New documents</a></li>
+            <li><a href="/#features" data-nav>Features</a></li>
+            <li><a href="/#how" data-nav>How it works</a></li>
+            <li><a href="/#faq" data-nav>Questions</a></li>
+          </ul>
+        </nav>
+        <nav aria-label="Teachers">
+          <h2>Teachers</h2>
+          <ul>
+            <li><a href="/login/">Sign in</a></li>
+            <li><a href="/admin/">Content manager</a></li>
+          </ul>
+        </nav>
+      </div>
       <div class="site-footer-inner">
         <span>© 2026 CS Core Portal</span>
-        <span>Study material for computer science students</span>
+        <span>No adverts. No sign-up. No tracking scripts.</span>
       </div>
     </footer>
   </body>

@@ -15,7 +15,10 @@ export const config = {
   outputDirectory: "public",
   headers: [
     {
-      source: "/((?!api/).*)",
+      // Pages, scripts and styles. The bundled starter documents are left
+      // out: a browser's PDF viewer must not inherit the page content
+      // policy, the same as for uploaded documents in server.py.
+      source: "/((?!api/|starter/).*)",
       headers: [
         {
           // Kept as one literal string: Vercel's hosted build reported this
@@ -25,6 +28,14 @@ export const config = {
           value:
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
         },
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "X-Frame-Options", value: "DENY" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      ],
+    },
+    {
+      source: "/starter/(.*)",
+      headers: [
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
