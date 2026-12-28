@@ -5,7 +5,7 @@
 const OFFLINE_DOCUMENT_CACHE = "portal-documents-v1";
 const CATALOG_CACHE = "portal-catalog-v1";
 // Where the service worker keeps pages and cover pictures; see sw.js.
-const SHELL_CACHE = "portal-shell-v1";
+const SHELL_CACHE = "portal-shell-v2";
 
 const Library = (() => {
   const storageKey = "cs-core-portal-library";

@@ -7,7 +7,6 @@ let catalogSource = "live";
 const LIVE_CATALOG_TIMEOUT_MS = 8000;
 const LIVE_CATALOG_RETRY_DELAYS_MS = [8000, 12000, 20000, 30000, 30000, 30000];
 const PALETTE_RESULT_LIMIT = 8;
-const SUBJECT_CARD_FOLDERS = 3;
 const VIEW_STORAGE_KEY = "cs-core-portal-view";
 
 const ICONS = {
@@ -242,7 +241,6 @@ function renderDocumentRow(item, { showLocation = false } = {}) {
 // that have no picture of their own.
 function renderGeneratedCover(item, subject) {
   return '<span class="cover-gen" aria-hidden="true"><span class="cover-gen-band">' +
-    (subject ? subjectArt(subject, subjectHue(subject)) : "") +
     "<b>" + escapeHtml(subject ? subject.code : "PDF") + "</b><strong>" +
     escapeHtml(item.title) + "</strong></span>" +
     '<span class="cover-gen-lines">' + "<i></i>".repeat(7) + "</span></span>";
@@ -345,38 +343,6 @@ function renderProgress(documents) {
     (read / documents.length).toFixed(3) + '"><i></i></span>';
 }
 
-function renderSubjectCard(subject) {
-  const documents = subjectDocuments(subject.name);
-  const documentCount = documents.length;
-  const read = readCount(documents);
-  const folders = subject.folders.slice(0, SUBJECT_CARD_FOLDERS);
-  const more = subject.folders.length - folders.length;
-  return [
-    '<a class="subject-card" href="' + escapeHtml(subjectUrl(subject)) +
-      '" data-nav data-spot data-tilt data-reveal style="--hue:' +
-      subjectHue(subject) + '">',
-    '<span class="subject-cover">' + subjectArt(subject, subjectHue(subject)) +
-      '<span class="subject-code">' + escapeHtml(subject.code) + "</span></span>",
-    '<span class="subject-card-top">' + subjectTile(subject) +
-      '<span class="subject-count">' + plural(documentCount, "document") + "</span></span>",
-    '<div class="subject-card-copy"><h3>' + escapeHtml(subject.name) + "</h3>" +
-      (subject.description
-        ? "<p>" + escapeHtml(subject.description) + "</p>"
-        : "") + "</div>",
-    folders.length
-      ? '<span class="subject-folders">' + folders.map((name) =>
-        "<span>" + escapeHtml(name) + "</span>").join("") +
-        (more > 0 ? "<span>+" + more + "</span>" : "") + "</span>"
-      : "",
-    '<span class="subject-card-foot"><span>' +
-      plural(subject.folders.length, "folder") +
-      (read ? " · " + read + " of " + documentCount + " read" : "") +
-      "</span><b>Open " + ICONS.arrow + "</b></span>",
-    renderProgress(documents),
-    "</a>",
-  ].join("");
-}
-
 function renderFolderSections(subject, query) {
   const documents = subjectDocuments(subject.name);
   const filtering = Boolean(normalizeSearchText(query));
@@ -421,10 +387,8 @@ function renderSubject(subject, query = "") {
     '<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav>Library</a>' +
       ICONS.chevron + '<span aria-current="page">' +
       escapeHtml(subject.name) + "</span></nav>",
-    '<header class="subject-head" data-spot style="--hue:' + subjectHue(subject) +
-      '"><span class="subject-head-art">' +
-      subjectArt(subject, subjectHue(subject)) + "</span>" + subjectTile(subject) +
-      '<div class="subject-head-copy"><h1 id="subject-title" tabindex="-1">' +
+    '<header class="subject-head" style="--hue:' + subjectHue(subject) +
+      '"><div class="subject-head-copy"><h1 id="subject-title" tabindex="-1">' +
       escapeHtml(subject.name) + "</h1>" +
       (subject.description
         ? "<p>" + escapeHtml(subject.description) + "</p>"
@@ -1271,19 +1235,6 @@ function renderLogin() {
   app.innerHTML = `
     <div class="login-wrap">
       <div class="login-shell">
-      <aside class="login-art" aria-hidden="true" style="--hue:232">
-        <div class="login-art-glow"></div>
-        <p class="login-art-title">Your course library, always in order.</p>
-        <ul class="login-art-list">
-          <li>Organise by subject and folder</li>
-          <li>Upload PDFs up to 25 MiB</li>
-          <li>Replace or move a document any time</li>
-        </ul>
-        <div class="login-art-stack">
-          <div class="float-card float-file"><span class="doc-icon">PDF</span><span><strong>Lecture 4</strong><small>Uploaded</small></span><span class="float-check"><svg class="icon" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span></div>
-          <div class="float-card float-art">${subjectArt({ name: "network" }, 232)}</div>
-        </div>
-      </aside>
       <section class="login-card" aria-labelledby="auth-title">
         <span class="brand-mark" aria-hidden="true">CS</span>
         <h1 id="auth-title">Teacher sign in</h1>

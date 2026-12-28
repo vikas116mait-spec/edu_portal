@@ -6,7 +6,7 @@
 // - Saved PDFs: served from the reader's offline shelf when present.
 // - Sign-in, the content manager and every other API call: never touched.
 
-const SHELL_CACHE = "portal-shell-v1";
+const SHELL_CACHE = "portal-shell-v2";
 const DOCUMENT_CACHE = "portal-documents-v1";
 const KEEP = new Set([SHELL_CACHE, DOCUMENT_CACHE, "portal-catalog-v1"]);
 const SHELL_FILES = [
@@ -15,8 +15,6 @@ const SHELL_FILES = [
   "/home.css",
   "/fonts.css",
   "/theme.js",
-  "/art.js",
-  "/effects.js",
   "/library.js",
   "/reader.js",
   "/home.js",
@@ -25,7 +23,8 @@ const SHELL_FILES = [
   "/favicon.svg",
   "/manifest.webmanifest",
   "/icons/icon-192.png",
-  "/fonts/geist-latin.woff2",
+  "/fonts/source-sans-3-latin-wght-normal.woff2",
+  "/fonts/source-serif-4-latin-wght-normal.woff2",
   "/fonts/geist-mono-latin.woff2",
   "/vendor/pdfjs/pdf.min.mjs",
   "/vendor/pdfjs/pdf.worker.min.mjs",
