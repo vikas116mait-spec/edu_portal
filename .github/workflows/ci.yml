@@ -30,6 +30,5 @@ jobs:
         run: |
           node --check public/app.js
           node --check public/admin/admin.js
-          node --check public/cursor.js
-          node --check public/theme-picker.js
+          node --check public/theme.js
           node --check vercel.mjs
