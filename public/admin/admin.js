@@ -247,15 +247,15 @@
       "</div></div>",
       '<div class="admin-document-actions">',
       '<a class="admin-small-link" href="' + escapeHtml(material.pdfUrl) +
-        '" target="_blank" rel="noopener noreferrer">OPEN PDF ↗</a>',
+        '" target="_blank" rel="noopener noreferrer">Open PDF</a>',
       '<button class="admin-small-button" type="button" data-edit-material="' +
-        escapeHtml(material.id) + '">EDIT</button>',
-      '<label class="admin-small-button admin-replace-label">REPLACE PDF',
+        escapeHtml(material.id) + '">Edit</button>',
+      '<label class="admin-small-button admin-replace-label">Replace PDF',
       '<input type="file" accept=".pdf,application/pdf"',
       ' data-replace-material="' + escapeHtml(material.id) + '">',
       "</label>",
       '<button class="admin-small-button is-danger" type="button"',
-      ' data-delete-material="' + escapeHtml(material.id) + '">DELETE</button>',
+      ' data-delete-material="' + escapeHtml(material.id) + '">Delete</button>',
       "</div></article>",
     ].join("");
   }
@@ -275,8 +275,8 @@
       '<textarea name="description" maxlength="2000" rows="3">' +
         escapeHtml(material.description) + "</textarea></label>",
       '<div class="admin-edit-actions">',
-      '<button class="admin-small-button" type="submit">SAVE DETAILS</button>',
-      '<button class="admin-small-button" type="button" data-cancel-edit>CANCEL</button>',
+      '<button class="admin-small-button" type="submit">Save details</button>',
+      '<button class="admin-small-button" type="button" data-cancel-edit>Cancel</button>',
       "</div></form>",
     ].join("");
   }
@@ -305,12 +305,12 @@
     const folders = foldersForSubject(state.uploadSubject);
     const select = app.querySelector("#admin-upload-folder");
     const label = app.querySelector("#admin-upload-folder-label");
-    label.textContent = "2. Select folder inside " + state.uploadSubject;
+    label.textContent = "Folder in " + state.uploadSubject;
     select.innerHTML = folderOptions(state.uploadSubject, state.uploadFolder);
     select.disabled = folders.length === 0;
     app.querySelector("#admin-no-folder").textContent =
       "No folders found in " + state.uploadSubject +
-      ". Please create a folder using the box above first!";
+      ". Add a folder above before uploading.";
     if (folders.length) {
       if (!folders.includes(state.uploadFolder)) {
         state.uploadFolder = folders[0];
@@ -346,19 +346,19 @@
 
     panel.innerHTML = [
       '<div class="admin-panel-heading">',
-      '<span class="admin-panel-icon" aria-hidden="true">♢</span>',
-      '<div><h2 id="admin-account-heading">Your Account</h2>',
+      '<span class="admin-panel-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3.2" /><path d="M3.5 17a6.5 6.5 0 0 1 13 0" /></svg></span>',
+      '<div><h2 id="admin-account-heading">Your account</h2>',
       "<p>Signed in as <strong>" + escapeHtml(state.session.username) +
         "</strong> (" + (isAdmin ? "administrator" : "teacher") + ")</p>",
       "</div></div>",
       isAdmin
         ? '<p class="admin-account-copy">The administrator password is set on the server, so it cannot be changed here.</p>' +
           '<div class="admin-folder-list-wrap">' +
-          '<div class="admin-folder-list-heading"><span>Teacher accounts (click trash icon to remove an account):</span>' +
+          '<div class="admin-folder-list-heading"><span>Teacher accounts · the bin removes an account</span>' +
           "<span>" + plural(state.teachers.length, "teacher") + "</span></div>" +
           '<div class="admin-folder-list">' + teacherList + "</div></div>"
         : '<div class="admin-subject-actions">' +
-          '<button class="admin-small-button" type="button" data-change-password>CHANGE PASSWORD</button>' +
+          '<button class="admin-small-button" type="button" data-change-password>Change password</button>' +
           "</div>",
     ].join("");
   }
@@ -407,9 +407,9 @@
     app.querySelector(".admin-shell").innerHTML = [
       '<section class="admin-intro" aria-labelledby="admin-page-title">',
       '<div class="admin-intro-copy">',
-      '<p class="admin-intro-kicker">CS CORE / LIBRARY STUDIO</p>',
-      '<h1 id="admin-page-title">Curate the <em>library.</em></h1>',
-      "<p>Build a well-organised home for every course, chapter, and study document.</p>",
+      '<p class="admin-intro-kicker">Content manager</p>',
+      '<h1 id="admin-page-title">Manage the library</h1>',
+      "<p>Add subjects, organise folders and upload study documents.</p>",
       '</div><div class="admin-intro-stats">',
       "<div><strong>" + subjectCount + "</strong><span>subjects</span></div>",
       "<div><strong>" + folderCount + "</strong><span>folders</span></div>",
@@ -418,51 +418,51 @@
       '<div id="admin-notice" class="admin-notice" role="status" hidden></div>',
       '<section class="admin-folder-panel" aria-labelledby="admin-subject-heading">',
       '<div class="admin-panel-heading">',
-      '<span class="admin-panel-icon" aria-hidden="true">＋</span>',
-      '<div><h2 id="admin-subject-heading">Create New Subject</h2>',
-      "<p>Add a subject partition to the directory and admin selectors.</p>",
+      '<span class="admin-panel-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" /></svg></span>',
+      '<div><h2 id="admin-subject-heading">Create a subject</h2>',
+      "<p>Subjects appear as cards in the study library.</p>",
       "</div></div>",
       '<form class="admin-folder-form admin-subject-form" id="admin-subject-form">',
-      '<label>Subject Name<input name="name" type="text" maxlength="' +
+      '<label>Subject name<input name="name" type="text" maxlength="' +
         Number(state.health.maxSubjectNameLength || 80) + '" required',
       ' placeholder="e.g. Computer Graphics"></label>',
-      '<label>Course Code<input name="code" type="text" maxlength="' +
+      '<label>Course code<input name="code" type="text" maxlength="' +
         Number(state.health.maxSubjectCodeLength || 32) + '" required',
       ' placeholder="e.g. CG-401"></label>',
-      '<label>Description<input name="description" type="text" maxlength="' +
+      '<label>Description (optional)<input name="description" type="text" maxlength="' +
         Number(state.health.maxSubjectDescriptionLength || 200) + '"',
       ' placeholder="Topics covered in this subject"></label>',
-      '<label>Card Icon<input name="icon" type="text" maxlength="' +
+      '<label>Card icon<input name="icon" type="text" maxlength="' +
         Number(state.health.maxSubjectIconLength || 12) + '" required',
       ' placeholder="e.g. ✦"></label>',
-      '<label>First Folder <span>(optional)</span><input name="firstFolder"',
+      '<label>First folder (optional)<input name="firstFolder"',
       ' type="text" maxlength="' + maxNameLength + '"',
       ' placeholder="e.g. Unit 1: Fundamentals"></label>',
-      '<button class="admin-primary-button" type="submit">＋ &nbsp; ADD SUBJECT</button>',
+      '<button class="admin-primary-button" type="submit">Add subject</button>',
       "</form></section>",
       '<section class="admin-folder-panel" id="admin-workspace">',
       '<div class="admin-panel-heading">',
       '<span class="admin-panel-icon" aria-hidden="true">',
       '<svg viewBox="0 0 20 20" fill="none">',
       '<path d="M2.5 5h5.2l1.5 1.7h8.3v8.8H2.5zM10 9v4m-2-2h4" />',
-      "</svg></span><div><h2>Manage Subject Folders</h2>",
-      '<p>Add a top folder (e.g. "Unit 1: Fundamentals", "Chapter 3: Trees"), or edit the selected subject</p>',
+      "</svg></span><div><h2>Folders</h2>",
+      '<p>Add a unit or chapter to a subject, or edit the subject itself.</p>',
       "</div></div>",
       '<form class="admin-folder-form" id="admin-folder-form">',
-      '<label>Select Subject<select id="admin-folder-subject" required>' +
+      '<label>Subject<select id="admin-folder-subject" required>' +
         subjectsForOptions(state.folderSubject) + "</select></label>",
-      '<label>New Folder Name<input id="admin-folder-name" name="folder"',
+      '<label>New folder name<input id="admin-folder-name" name="folder"',
       ' type="text" maxlength="' + maxNameLength + '" required',
       ' placeholder="e.g. Unit 5: Graph Theory, Chapter 2: Pointers"></label>',
-      '<button class="admin-primary-button" type="submit">＋ &nbsp; ADD FOLDER</button>',
+      '<button class="admin-primary-button" type="submit">Add folder</button>',
       "</form>",
       '<div class="admin-subject-actions"><span>Selected subject:</span>',
-      '<button class="admin-small-button" type="button" data-edit-subject>EDIT SUBJECT DETAILS</button>',
-      '<button class="admin-small-button is-danger" type="button" data-delete-subject>DELETE SUBJECT</button>',
+      '<button class="admin-small-button" type="button" data-edit-subject>Edit subject</button>',
+      '<button class="admin-small-button is-danger" type="button" data-delete-subject>Delete subject</button>',
       "</div>",
       '<div class="admin-folder-list-wrap">',
       '<div class="admin-folder-list-heading">',
-      '<span>Folders in <strong id="folder-list-subject"></strong> (pencil renames, trash deletes folder &amp; files):</span>',
+      '<span>Folders in <strong id="folder-list-subject"></strong> · pencil renames, bin deletes the folder and its files</span>',
       '<span id="folder-count"></span></div>',
       '<div class="admin-folder-list" id="admin-folder-list"></div>',
       "</div></section>",
@@ -470,29 +470,29 @@
       '<section class="admin-upload-card" aria-labelledby="admin-upload-heading">',
       '<div class="admin-upload-heading"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true">',
       '<path d="M10 13V3m-4 4 4-4 4 4M3 13v4h14v-4" />',
-      '</svg><h2 id="admin-upload-heading">Upload PDF to Folder</h2></div>',
+      '</svg><h2 id="admin-upload-heading">Upload a PDF</h2></div>',
       '<form id="admin-upload-form" class="admin-upload-form">',
-      '<label>1. Subject<select id="admin-upload-subject" name="subject" required>' +
+      '<label>Subject<select id="admin-upload-subject" name="subject" required>' +
         subjectsForOptions(state.uploadSubject) + "</select></label>",
       '<label><span id="admin-upload-folder-label"></span>' +
         '<select id="admin-upload-folder" name="folder" required></select></label>',
       '<p class="admin-no-folder" id="admin-no-folder" hidden></p>',
-      '<label>3. Material title<input name="title" type="text" maxlength="200" required',
+      '<label>Title<input name="title" type="text" maxlength="200" required',
       ' placeholder="e.g. Chapter 1: Introduction to Variables"></label>',
-      '<label>Description<textarea name="description" maxlength="2000" rows="3"',
+      '<label>Description (optional)<textarea name="description" maxlength="2000" rows="3"',
       ' placeholder="Optional details about this PDF"></textarea></label>',
-      '<label>4. PDF file<input id="admin-pdf-file" name="pdf" type="file"',
+      '<label>PDF file<input id="admin-pdf-file" name="pdf" type="file"',
       ' accept=".pdf,application/pdf" required></label>',
       '<p class="admin-file-hint">PDF only' +
         (maxFileMiB ? " · Up to " + maxFileMiB + " MiB" : "") + "</p>",
       '<button class="admin-primary-button admin-upload-button" id="admin-upload-submit"',
-      ' type="submit">UPLOAD PDF</button>',
+      ' type="submit">Upload PDF</button>',
       "</form></section>",
       '<section class="admin-documents" aria-labelledby="admin-documents-heading">',
       '<h2 id="admin-documents-heading">',
       '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true">',
       '<path d="M4 2.5h8l4 4v11H4zM12 2.5v4h4M7 11h6M7 14h6" />',
-      '</svg>Existing Documents (<span id="existing-documents-count">0</span>)</h2>',
+      '</svg><span>Documents (<span id="existing-documents-count">0</span>)</span></h2>',
       '<div id="admin-document-list" class="admin-document-list"></div>',
       "</section></section>",
       '<section class="admin-folder-panel" id="admin-account"',
@@ -621,7 +621,7 @@
       copy: 'Delete "' + folder + '" from ' + subject + "?",
       warning: "This removes the folder and its documents from the portal.",
       confirmWord: "delete",
-      submitLabel: "DELETE FOLDER",
+      submitLabel: "Delete folder",
       danger: true,
       onSubmit: async () => {
         const result = await sendJson("/api/folders", "DELETE", {
@@ -645,7 +645,7 @@
         value: folder,
         maxLength: Number(state.health.maxFolderNameLength) || 100,
       }],
-      submitLabel: "SAVE NAME",
+      submitLabel: "Save name",
       onSubmit: async (values) => {
         const result = await sendJson("/api/folders", "PUT", {
           subject,
@@ -694,7 +694,7 @@
           maxLength: Number(state.health.maxSubjectIconLength) || 12,
         },
       ],
-      submitLabel: "SAVE SUBJECT",
+      submitLabel: "Save subject",
       onSubmit: async (values) => {
         const result = await sendJson("/api/subjects", "PUT", {
           subject: subject.name,
@@ -726,7 +726,7 @@
         plural(documentCount, "document") + "?",
       warning: "This cannot be undone.",
       confirmWord: "delete",
-      submitLabel: "DELETE SUBJECT",
+      submitLabel: "Delete subject",
       danger: true,
       onSubmit: async () => {
         const result = await sendJson("/api/subjects", "DELETE", {
@@ -766,7 +766,7 @@
           maxLength: 256,
         },
       ],
-      submitLabel: "CHANGE PASSWORD",
+      submitLabel: "Change password",
       onSubmit: async (values) => {
         await sendJson("/api/account/password", "PUT", {
           currentPassword: values.currentPassword,
@@ -787,7 +787,7 @@
       warning:
         "They are signed out at once and can no longer manage content. " +
         "Documents they uploaded stay in the library.",
-      submitLabel: "REMOVE TEACHER",
+      submitLabel: "Remove teacher",
       danger: true,
       onSubmit: async () => {
         await sendJson("/api/teachers", "DELETE", { username });
