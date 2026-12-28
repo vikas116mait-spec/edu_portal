@@ -145,10 +145,12 @@ function renderSubjectCard(subject) {
   const documentCount = subjectDocuments(subject.name).length;
   return [
     '<a class="subject-card" href="' + escapeHtml(subjectUrl(subject)) +
-      '" data-nav style="--hue:' + subjectHue(subject) + '">',
-    '<span class="subject-card-top">' + subjectTile(subject) +
+      '" data-nav data-spot data-tilt data-reveal style="--hue:' +
+      subjectHue(subject) + '">',
+    '<span class="subject-cover">' + subjectArt(subject, subjectHue(subject)) +
       '<span class="subject-code">' + escapeHtml(subject.code) + "</span></span>",
-    "<div><h3>" + escapeHtml(subject.name) + "</h3>" +
+    '<span class="subject-card-top">' + subjectTile(subject) + "</span>",
+    '<div class="subject-card-copy"><h3>' + escapeHtml(subject.name) + "</h3>" +
       (subject.description
         ? "<p>" + escapeHtml(subject.description) + "</p>"
         : "") + "</div>",
@@ -157,6 +159,68 @@ function renderSubjectCard(subject) {
       plural(documentCount, "document") + "</span>" + ICONS.arrow + "</span>",
     "</a>",
   ].join("");
+}
+
+// Decorative cards that float beside the headline on wide screens.
+function renderHeroFloats() {
+  return [
+    '<div class="hero-floats" aria-hidden="true">',
+    '<div class="float float-a" style="--depth:22"><div class="float-card float-code">',
+    '<p><i class="c1">def</i> <i class="c2">find</i>(notes, topic):</p>',
+    '<p class="in"><i class="c1">for</i> page <i class="c1">in</i> notes:</p>',
+    '<p class="in2"><i class="c1">if</i> topic <i class="c1">in</i> page:</p>',
+    '<p class="in3"><i class="c1">return</i> page<b class="caret"></b></p>',
+    "</div></div>",
+    '<div class="float float-b" style="--depth:-14"><div class="float-card float-file">',
+    '<span class="doc-icon">PDF</span><span><strong>Unit 3 notes</strong><small>Ready to read</small></span>',
+    '<span class="float-check"><svg class="icon" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.500L19 7.5"/></svg></span>',
+    "</div></div>",
+    '<div class="float float-c" style="--depth:-20;--hue:265"><div class="float-card float-art">' +
+      subjectArt({ name: "tree" }, 265) + "</div></div>",
+    '<div class="float float-d" style="--depth:16"><div class="float-card float-folder">' +
+      ICONS.folder + "<span><strong>Chapter 2</strong><small>6 documents</small></span>" +
+      '<span class="float-bars"><i></i><i></i><i></i></span></div></div>',
+    "</div>",
+  ].join("");
+}
+
+function renderSteps() {
+  const steps = [
+    ["pick", "Pick a subject", "Every course has its own page, colour and artwork so it is easy to spot."],
+    ["open", "Open a folder", "Units and chapters keep each topic's documents together."],
+    ["read", "Read or download", "Open a PDF in the browser, or save it for when you are offline."],
+  ];
+  return [
+    '<section class="section" aria-labelledby="steps-title">',
+    '<div class="section-head"><h2 id="steps-title">How it works</h2><p>3 steps</p></div>',
+    '<ol class="steps">',
+    steps.map(([art, title, copy], index) =>
+      '<li class="step-card" data-spot data-reveal style="--hue:' +
+      [232, 268, 168][index] + '"><span class="step-art">' + STEP_ART[art] +
+      '</span><span class="step-number">' + (index + 1) + "</span><h3>" +
+      title + "</h3><p>" + copy + "</p></li>").join(""),
+    "</ol></section>",
+  ].join("");
+}
+
+function renderTeacherBand() {
+  return [
+    '<section class="teacher-band" data-reveal aria-labelledby="teacher-band-title">',
+    '<div class="teacher-band-glow" aria-hidden="true"></div>',
+    '<div><h2 id="teacher-band-title">Teaching one of these courses?</h2>',
+    "<p>Sign in to add subjects, organise folders and upload PDFs. Students see new documents straight away.</p></div>",
+    '<a class="btn btn-on-accent" href="/login/">Teacher sign in ' + ICONS.arrow + "</a>",
+    "</section>",
+  ].join("");
+}
+
+function searchExamples() {
+  const names = [];
+  catalog.subjects.forEach((subject) => {
+    names.push(subject.name);
+    if (subject.folders[0]) names.push(subject.folders[0]);
+  });
+  return names.filter((name) => name.length <= 28).slice(0, 8);
 }
 
 function renderHome() {
@@ -172,19 +236,26 @@ function renderHome() {
   app.innerHTML = [
     '<div class="page">',
     renderCatalogNotice(),
-    '<section class="hero" aria-labelledby="hero-title">',
+    '<section class="hero" data-parallax aria-labelledby="hero-title">',
+    '<div class="hero-aurora" aria-hidden="true"><i></i><i></i><i></i><b></b></div>',
+    renderHeroFloats(),
     '<span class="eyebrow"><span class="eyebrow-dot' +
       (catalogSource === "live" ? "" : " is-saved") + '"></span>' +
       "Computer science study library</span>",
     '<h1 id="hero-title" tabindex="-1">Every note, <em>one search</em> away.</h1>',
     '<p class="hero-copy">Subjects, units and study PDFs from your teachers, organised so you can find the right page in seconds.</p>',
-    '<button class="hero-search" type="button" data-open-search>' +
-      ICONS.search + "<span>Search subjects, folders and documents</span>" +
+    '<button class="hero-search" type="button" data-open-search aria-label="Search subjects, folders and documents">' +
+      ICONS.search + '<span aria-hidden="true" data-typewriter="' +
+      escapeHtml(JSON.stringify(searchExamples())) +
+      '">Search subjects, folders and documents</span>' +
       '<span class="kbd-group" aria-hidden="true"><kbd class="kbd" data-shortcut-key></kbd><kbd class="kbd">K</kbd></span></button>',
-    '<p class="stats"><span><strong>' + catalog.subjects.length +
-      "</strong>subjects</span><span><strong>" + folderCount +
-      "</strong>folders</span><span><strong>" + catalog.materials.length +
-      "</strong>documents</span></p>",
+    '<p class="stats" data-reveal>' + [
+      [catalog.subjects.length, "subjects"],
+      [folderCount, "folders"],
+      [catalog.materials.length, "documents"],
+    ].map(([count, label]) =>
+      '<span><strong data-count="' + count + '">' + count + "</strong>" +
+      label + "</span>").join("") + "</p>",
     "</section>",
     '<section class="section" aria-labelledby="subjects-title">',
     '<div class="section-head"><h2 id="subjects-title">Subjects</h2><p>' +
@@ -196,10 +267,12 @@ function renderHome() {
       ? '<section class="section" aria-labelledby="recent-title">' +
         '<div class="section-head"><h2 id="recent-title">Recently added</h2><p>Latest ' +
         recent.length + "</p></div>" +
-        '<div class="doc-list">' +
+        '<div class="doc-list" data-reveal>' +
         recent.map((item) => renderDocumentRow(item, { showLocation: true }))
           .join("") + "</div></section>"
       : "",
+    renderSteps(),
+    renderTeacherBand(),
     "</div>",
   ].join("");
 }
@@ -245,7 +318,9 @@ function renderSubject(subject, query = "") {
     '<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/" data-nav>Library</a>' +
       ICONS.chevron + '<span aria-current="page">' +
       escapeHtml(subject.name) + "</span></nav>",
-    '<header class="subject-head">' + subjectTile(subject) +
+    '<header class="subject-head" data-spot style="--hue:' + subjectHue(subject) +
+      '"><span class="subject-head-art">' +
+      subjectArt(subject, subjectHue(subject)) + "</span>" + subjectTile(subject) +
       '<div class="subject-head-copy"><h1 id="subject-title" tabindex="-1">' +
       escapeHtml(subject.name) + "</h1>" +
       (subject.description
@@ -650,6 +725,20 @@ async function loadCatalog() {
 function renderLogin() {
   app.innerHTML = `
     <div class="login-wrap">
+      <div class="login-shell">
+      <aside class="login-art" aria-hidden="true" style="--hue:232">
+        <div class="login-art-glow"></div>
+        <p class="login-art-title">Your course library, always in order.</p>
+        <ul class="login-art-list">
+          <li>Organise by subject and folder</li>
+          <li>Upload PDFs up to 25 MiB</li>
+          <li>Replace or move a document any time</li>
+        </ul>
+        <div class="login-art-stack">
+          <div class="float-card float-file"><span class="doc-icon">PDF</span><span><strong>Lecture 4</strong><small>Uploaded</small></span><span class="float-check"><svg class="icon" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.500L19 7.5"/></svg></span></div>
+          <div class="float-card float-art">${subjectArt({ name: "network" }, 232)}</div>
+        </div>
+      </aside>
       <section class="login-card" aria-labelledby="auth-title">
         <span class="brand-mark" aria-hidden="true">CS</span>
         <h1 id="auth-title">Teacher sign in</h1>
@@ -710,6 +799,7 @@ function renderLogin() {
           <a class="login-back" href="/">← Back to the library</a>
         </div>
       </section>
+      </div>
     </div>
   `;
 
