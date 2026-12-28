@@ -612,6 +612,12 @@ button { cursor: pointer; }
 .admin-delete-dialog label { margin-top: 18px; }
 .admin-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 19px; }
 .admin-delete-error { color: #af3c35 !important; }
+.admin-subject-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; color: #8b95a2; font: 9px var(--mono); text-transform: uppercase; }
+.admin-icon-button.is-neutral:hover { color: var(--blue); background: #f0f2ff; }
+.admin-account-copy { margin: 14px 0 0; color: var(--muted); font-size: 11px; }
+.catalog-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 14px; padding: 11px 16px; border: 1px solid #e7d79b; border-radius: 12px; color: #745811; background: #fff8de; font: 12px var(--sans); }
+.catalog-notice button { min-height: 30px; padding: 0 12px; border: 1px solid currentColor; border-radius: 8px; color: inherit; background: transparent; font: 10px var(--mono); cursor: pointer; }
+.noscript-message { max-width: 560px; margin: 120px auto; padding: 0 24px; color: var(--ink); font: 15px/1.6 var(--sans); text-align: center; }
 
 /* Sign-in and system states */
 .login-shell { display: grid; width: min(1100px, calc(100% - 64px)); min-height: 610px; grid-template-columns: 1.05fr .95fr; align-items: stretch; gap: 18px; margin: 50px auto; }
@@ -631,6 +637,7 @@ button { cursor: pointer; }
 .login-copy { margin: 0 0 21px; color: #788394; font-size: 12px; line-height: 1.65; }
 .login-form { display: grid; gap: 14px; }
 .login-form[hidden] { display: none; }
+.login-mode-toggle[hidden] { display: none; }
 .login-mode-toggle {
   display: block;
   margin-top: 16px;
@@ -666,7 +673,7 @@ button { cursor: pointer; }
 .cursor-follower-core { position: absolute; width: 5px; height: 5px; border-radius: 50%; background: var(--coral); transform: translate(-50%,-50%); }
 .cursor-follower.is-interactive .cursor-follower-ring { width: 47px; height: 47px; background: rgba(54,77,231,.09); }
 .cursor-follower.is-down .cursor-follower-ring { width: 20px; height: 20px; background: rgba(255,111,83,.2); }
-body.has-animated-cursor, body.has-animated-cursor a, body.has-animated-cursor button { cursor: none; }
+/* The follower decorates the pointer; the real cursor stays visible. */
 
 @keyframes dashboard-hover { 0%,100% { transform: translate3d(0,0,36px) rotateX(7deg) rotateY(-8deg) rotateZ(-1deg); } 50% { transform: translate3d(0,-5px,50px) rotateX(4deg) rotateY(-4deg) rotateZ(-.5deg); } }
 @keyframes document-float { 0%,100% { transform: translate3d(0,0,78px) rotateX(5deg) rotateY(-8deg) rotateZ(3deg); } 50% { transform: translate3d(0,-8px,92px) rotateX(2deg) rotateY(-3deg) rotateZ(1deg); } }

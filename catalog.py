@@ -331,3 +331,108 @@ class Catalog:
             subjects=updated_subjects,
             materials=self.materials,
         )
+
+    def with_renamed_folder(
+        self, subject_name: str, folder_name: str, new_name: str
+    ) -> Catalog:
+        """Return a catalog with a folder renamed and its documents moved."""
+        subject = next(
+            (item for item in self.subjects if item.name == subject_name),
+            None,
+        )
+        if subject is None:
+            raise ValueError(f"Unknown subject: {subject_name}")
+        if folder_name not in subject.folders:
+            raise ValueError(
+                f"Unknown folder {folder_name!r} for {subject_name}"
+            )
+        if not new_name.strip():
+            raise ValueError("Folder names cannot be empty.")
+        if any(
+            item != folder_name and item.casefold() == new_name.casefold()
+            for item in subject.folders
+        ):
+            raise ValueError(
+                f"A folder named {new_name!r} already exists "
+                f"under {subject_name}."
+            )
+
+        updated_subject = replace(
+            subject,
+            folders=tuple(
+                new_name if item == folder_name else item
+                for item in subject.folders
+            ),
+        )
+        return Catalog(
+            subjects=tuple(
+                updated_subject if item.name == subject_name else item
+                for item in self.subjects
+            ),
+            materials=tuple(
+                replace(material, folder=new_name)
+                if material.subject == subject_name
+                and material.folder == folder_name
+                else material
+                for material in self.materials
+            ),
+        )
+
+    def with_updated_subject(
+        self, current_name: str, subject: Subject
+    ) -> Catalog:
+        """Return a catalog with a subject's details replaced.
+
+        The replacement keeps its own folder list; documents follow a
+        renamed subject.
+        """
+        if not any(item.name == current_name for item in self.subjects):
+            raise ValueError(f"Unknown subject: {current_name}")
+        others = tuple(
+            item for item in self.subjects if item.name != current_name
+        )
+        if any(
+            item.name.casefold() == subject.name.casefold()
+            for item in others
+        ):
+            raise ValueError(
+                f"A subject named {subject.name!r} already exists."
+            )
+        if any(
+            item.code.casefold() == subject.code.casefold()
+            for item in others
+        ):
+            raise ValueError(
+                f"A subject with code {subject.code!r} already exists."
+            )
+        return Catalog(
+            subjects=tuple(
+                subject if item.name == current_name else item
+                for item in self.subjects
+            ),
+            materials=tuple(
+                replace(material, subject=subject.name)
+                if material.subject == current_name
+                else material
+                for material in self.materials
+            ),
+        )
+
+    def without_subject(self, subject_name: str) -> Catalog:
+        """Return a catalog with a subject and its documents removed."""
+        if not any(item.name == subject_name for item in self.subjects):
+            raise ValueError(f"Unknown subject: {subject_name}")
+        if len(self.subjects) == 1:
+            raise ValueError(
+                "The library needs at least one subject. Add another "
+                "subject before deleting this one."
+            )
+        return Catalog(
+            subjects=tuple(
+                item for item in self.subjects if item.name != subject_name
+            ),
+            materials=tuple(
+                item for item in self.materials
+                if item.subject != subject_name
+            ),
+        )

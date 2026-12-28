@@ -22,6 +22,7 @@ MAX_SUBJECT_ICON_LENGTH = 12
 MAX_TITLE_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 2000
 MAX_FILE_NAME_LENGTH = 255
+PDF_TRAILER_SEARCH_BYTES = 2048
 
 
 class PortalRepository:
@@ -169,6 +170,94 @@ class PortalRepository:
             self._remove_uploaded_files(removed_materials)
         return len(removed_materials)
 
+    def update_subject(
+        self,
+        current_name: str,
+        *,
+        name: str,
+        code: str,
+        description: str,
+        icon: str,
+    ) -> Subject:
+        """Change a subject's details; its documents follow a rename."""
+        cleaned_name = self._clean_required_text(
+            name,
+            "subject name",
+            MAX_SUBJECT_NAME_LENGTH,
+        )
+        cleaned_code = self._clean_required_text(
+            code,
+            "subject code",
+            MAX_SUBJECT_CODE_LENGTH,
+        )
+        cleaned_icon = self._clean_required_text(
+            icon,
+            "subject icon",
+            MAX_SUBJECT_ICON_LENGTH,
+        )
+        cleaned_description = description.strip()
+        if len(cleaned_description) > MAX_SUBJECT_DESCRIPTION_LENGTH:
+            raise ValueError(
+                "Subject descriptions must be "
+                f"{MAX_SUBJECT_DESCRIPTION_LENGTH} characters or fewer."
+            )
+        with self._lock:
+            current = next(
+                (
+                    item for item in self._catalog.subjects
+                    if item.name == current_name
+                ),
+                None,
+            )
+            if current is None:
+                raise ValueError(f"Unknown subject: {current_name}")
+            updated_subject = replace(
+                current,
+                name=cleaned_name,
+                code=cleaned_code,
+                description=cleaned_description,
+                icon=cleaned_icon,
+            )
+            updated_catalog = self._catalog.with_updated_subject(
+                current_name,
+                updated_subject,
+            )
+            self._persist_catalog(updated_catalog)
+            self._catalog = updated_catalog
+        return updated_subject
+
+    def delete_subject(self, subject_name: str) -> int:
+        """Remove a subject, its folders, documents, and local PDFs."""
+        with self._lock:
+            removed_materials = tuple(
+                material for material in self._catalog.materials
+                if material.subject == subject_name
+            )
+            updated_catalog = self._catalog.without_subject(subject_name)
+            self._persist_catalog(updated_catalog)
+            self._catalog = updated_catalog
+            self._remove_uploaded_files(removed_materials)
+        return len(removed_materials)
+
+    def rename_folder(
+        self, subject: str, folder_name: str, new_name: str
+    ) -> str:
+        """Rename a folder; its documents move with it."""
+        cleaned_name = self._clean_required_text(
+            new_name,
+            "folder name",
+            MAX_FOLDER_NAME_LENGTH,
+        )
+        with self._lock:
+            updated_catalog = self._catalog.with_renamed_folder(
+                subject,
+                folder_name,
+                cleaned_name,
+            )
+            self._persist_catalog(updated_catalog)
+            self._catalog = updated_catalog
+        return cleaned_name
+
     def update_material(
         self,
         material_id: str,
@@ -176,8 +265,12 @@ class PortalRepository:
         title: str,
         folder: str,
         description: str,
+        subject: str | None = None,
     ) -> Material:
-        """Update a document title, folder, and description."""
+        """Update a document's title, folder, and description.
+
+        Passing a subject moves the document to a folder of that subject.
+        """
         cleaned_title = self._clean_title(title)
         cleaned_description = self._clean_description(description)
         with self._lock:
@@ -185,6 +278,7 @@ class PortalRepository:
             updated_material = replace(
                 current,
                 title=cleaned_title,
+                subject=current.subject if subject is None else subject,
                 folder=folder,
                 description=cleaned_description,
             )
@@ -289,6 +383,13 @@ class PortalRepository:
             )
         if not content.startswith(b"%PDF-"):
             raise ValueError("The selected file is not a valid PDF.")
+        # PDF readers look for the end-of-file marker near the end; its
+        # absence means a truncated upload or a file that is not a PDF.
+        if b"%%EOF" not in content[-PDF_TRAILER_SEARCH_BYTES:]:
+            raise ValueError(
+                "The selected PDF is incomplete or damaged. Export it "
+                "again and retry."
+            )
         return cleaned_name
 
     def _find_material(self, material_id: str) -> Material:
