@@ -10,21 +10,6 @@ if (apiOrigin) {
   }
 }
 
-// Keep in step with CONTENT_SECURITY_POLICY in server.py, which covers
-// local runs; on Vercel the pages are served from here instead.
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "font-src 'self'",
-  "img-src 'self' data:",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
-
 export const config = {
   framework: null,
   outputDirectory: "public",
@@ -32,7 +17,14 @@ export const config = {
     {
       source: "/((?!api/).*)",
       headers: [
-        { key: "Content-Security-Policy", value: contentSecurityPolicy },
+        {
+          // Kept as one literal string: Vercel's hosted build reported this
+          // value as missing when it was assembled in a variable.
+          // Keep in step with CONTENT_SECURITY_POLICY in server.py.
+          key: "Content-Security-Policy",
+          value:
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+        },
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
