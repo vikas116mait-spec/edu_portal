@@ -4,6 +4,8 @@
 
 const OFFLINE_DOCUMENT_CACHE = "portal-documents-v1";
 const CATALOG_CACHE = "portal-catalog-v1";
+// Where the service worker keeps pages and cover pictures; see sw.js.
+const SHELL_CACHE = "portal-shell-v1";
 
 const Library = (() => {
   const storageKey = "cs-core-portal-library";
@@ -167,6 +169,25 @@ const CatalogCopy = {
       return response ? await response.json() : null;
     } catch (error) {
       return null;
+    }
+  },
+};
+
+// Cover pictures the service worker kept for offline use. A cover that
+// changes gets a new address, so old ones would otherwise pile up.
+const SavedCovers = {
+  async prune(materials) {
+    if (!("caches" in window)) return;
+    try {
+      const shown = new Set(materials.map((item) => item.coverUrl));
+      const cache = await window.caches.open(SHELL_CACHE);
+      const requests = await cache.keys();
+      await Promise.all(requests.filter((request) => {
+        const path = new URL(request.url).pathname;
+        return path.startsWith("/api/covers/") && !shown.has(path);
+      }).map((request) => cache.delete(request)));
+    } catch (error) {
+      // Tidying up can wait for the next visit.
     }
   },
 };

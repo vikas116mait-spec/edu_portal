@@ -35,5 +35,6 @@ jobs:
           node --check public/effects.js
           node --check public/library.js
           node --check public/reader.js
+          node --check public/home.js
           node --check public/sw.js
           node --check vercel.mjs

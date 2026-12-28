@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from email.parser import BytesFeedParser
 from email.policy import default as email_policy
 from functools import partial
@@ -22,10 +23,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, parse_qs, urlsplit
 
+from object_store import S3Config, S3ObjectStore, sync_at_startup
+from search import MAX_QUERY_LENGTH, MIN_QUERY_LENGTH, clean_pages, clean_query
 from security import AttemptLimiter, AuditLog, Session, SessionStore
 from teachers import DuplicateTeacherError, TeacherAccountStore
 
 from repository import (
+    MAX_COVER_BYTES,
     MAX_FOLDER_NAME_LENGTH,
     MAX_SUBJECT_CODE_LENGTH,
     MAX_SUBJECT_DESCRIPTION_LENGTH,
@@ -39,7 +43,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = PROJECT_ROOT / "public"
 # The seed is tracked in Git and never written to; the working catalog is
 # copied from it on first start and holds every change made afterwards.
-SEED_DATA_FILE = PROJECT_ROOT / "data" / "demo.json"
+# CS_PORTAL_SEED_FILE starts a new installation from another library, for
+# example one with your own subjects and without the starter documents.
+SEED_DATA_FILE = Path(os.environ.get(
+    "CS_PORTAL_SEED_FILE",
+    str(PROJECT_ROOT / "data" / "demo.json"),
+))
+# Page texts of the starter documents, so they can be searched like uploads.
+STARTER_TEXT_FILE = PROJECT_ROOT / "data" / "starter-text.json"
 DATA_FILE = Path(os.environ.get(
     "CS_PORTAL_DATA_FILE",
     str(PROJECT_ROOT / "data" / "catalog.json"),
@@ -52,7 +63,11 @@ UPLOAD_ROOT = Path(os.environ.get(
     "CS_PORTAL_UPLOAD_ROOT",
     str(PROJECT_ROOT / "storage" / "documents"),
 ))
-MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 256 * 1024
+# An upload may carry the text of its pages, for searching.
+MAX_TEXT_BYTES = 1024 * 1024
+MAX_REQUEST_BYTES = (
+    MAX_UPLOAD_BYTES + MAX_COVER_BYTES + MAX_TEXT_BYTES + 256 * 1024
+)
 MAX_JSON_REQUEST_BYTES = 16 * 1024
 REQUIRE_CONFIGURED_CREDENTIALS = (
     os.environ.get("CS_PORTAL_REQUIRE_CONFIGURED_CREDENTIALS", "")
@@ -133,7 +148,16 @@ SESSION_DURATION_SECONDS = 8 * 60 * 60
 COOKIE_SAMESITE = (
     "Secure; SameSite=Strict" if COOKIE_SECURE else "SameSite=Strict"
 )
+# What the start-up line says happened to each file kept in the bucket.
+BUCKET_SYNC_NOTES = {
+    "restored": "restored from the bucket",
+    "uploaded": "copied to the bucket",
+    "absent": "not in the bucket yet",
+}
 LOGIN_LIMITER = AttemptLimiter(max_attempts=10, window_seconds=15 * 60)
+# Searching reads every stored page, so one address gets two a second.
+# Shared by everyone behind one address, such as a whole computer lab.
+SEARCH_LIMITER = AttemptLimiter(max_attempts=300, window_seconds=60)
 REGISTRATION_LIMITER = AttemptLimiter(
     max_attempts=5, window_seconds=15 * 60
 )
@@ -221,6 +245,23 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             self._connection_slots.release()
 
 
+@dataclass(frozen=True)
+class UploadForm:
+    """What an upload request carried.
+
+    Everything after the PDF comes from the uploader's browser and only
+    decorates the listing or feeds the search; it is passed on as received
+    for the repository to check.
+    """
+
+    fields: dict[str, str]
+    file_name: str
+    content: bytes
+    page_count: int = 0
+    cover: bytes | None = None
+    text_pages: tuple[str, ...] = ()
+
+
 class PortalRequestHandler(SimpleHTTPRequestHandler):
     """Serve the web app and its local catalog and upload endpoints."""
 
@@ -269,6 +310,10 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
         if request.path in login_pages and self._is_authenticated():
             self._redirect("/admin/")
             return
+        if request.path.lower().endswith(".pdf"):
+            # The starter documents: like uploads, a PDF viewer must not
+            # inherit the page content policy.
+            self._serving_document = True
         super().do_GET()
 
     def do_POST(self) -> None:
@@ -734,6 +779,7 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
                 {
                     "status": "ok",
                     "mode": "local",
+                    "storage": self.repository.storage,
                     "subjects": len(catalog.subjects),
                     "materials": len(catalog.materials),
                     "maxUploadBytes": MAX_UPLOAD_BYTES,
@@ -773,7 +819,73 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             self._serve_uploaded_file(path.removeprefix("/api/files/"))
             return
 
+        if path.startswith("/api/covers/"):
+            self._serve_cover(path.removeprefix("/api/covers/"))
+            return
+
+        if path == "/api/search":
+            self._handle_search(query.get("q", [""])[0])
+            return
+
         self._send_json(404, {"error": "Unknown API endpoint"})
+
+    def _handle_search(self, query: str) -> None:
+        cleaned = clean_query(query)
+        if not cleaned:
+            self._send_json(
+                400,
+                {
+                    "error": (
+                        f"Search for {MIN_QUERY_LENGTH} to "
+                        f"{MAX_QUERY_LENGTH} characters."
+                    )
+                },
+            )
+            return
+        wait_seconds = SEARCH_LIMITER.begin((("search", self._client_ip()),))
+        if wait_seconds:
+            self._send_json(
+                429,
+                {"error": "Too many searches. Try again in a moment."},
+                headers={"Retry-After": str(wait_seconds)},
+            )
+            return
+        self._send_json(
+            200,
+            {"query": cleaned, "results": self.repository.search(cleaned)},
+        )
+
+    def _serve_cover(self, name: str) -> None:
+        material_id, _, version = name.partition("/")
+        try:
+            stored = self.repository.cover_file(material_id, version)
+        except OSError as error:
+            # Only the bucket has the picture and it did not answer. The
+            # page draws a cover of its own instead.
+            self.log_error("Could not restore a cover picture: %s", error)
+            stored = None
+        if stored is None:
+            self._send_json(404, {"error": "Cover not found"})
+            return
+        file_path, content_type = stored
+        try:
+            content = file_path.read_bytes()
+        except OSError as error:
+            self.log_error("Could not read a cover picture: %s", error)
+            self._send_json(404, {"error": "Cover not found"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        # The address changes whenever the picture does.
+        self.send_header(
+            "Cache-Control", "public, max-age=31536000, immutable"
+        )
+        try:
+            self.end_headers()
+            self.wfile.write(content)
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
 
     def _handle_create_subject(self) -> None:
         try:
@@ -1060,14 +1172,17 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
     def _handle_replace_pdf(self, material_id: str) -> None:
         try:
             with upload_slot():
-                _, file_name, content = self._read_upload_form(
+                form = self._read_upload_form(
                     required_fields=(),
                     file_field_name="pdf",
                 )
                 material = self.repository.replace_pdf(
                     material_id,
-                    file_name=file_name,
-                    content=content,
+                    file_name=form.file_name,
+                    content=form.content,
+                    page_count=form.page_count,
+                    cover=form.cover,
+                    text_pages=form.text_pages,
                 )
         except UploadBusyError:
             self._send_upload_busy()
@@ -1156,16 +1271,19 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
     def _handle_upload(self, *, file_field_name: str = "file") -> None:
         try:
             with upload_slot():
-                fields, file_name, content = self._read_upload_form(
+                form = self._read_upload_form(
                     file_field_name=file_field_name,
                 )
                 material = self.repository.add_pdf(
-                    title=fields["title"],
-                    subject=fields["subject"],
-                    folder=fields["folder"],
-                    description=fields.get("description", ""),
-                    file_name=file_name,
-                    content=content,
+                    title=form.fields["title"],
+                    subject=form.fields["subject"],
+                    folder=form.fields["folder"],
+                    description=form.fields.get("description", ""),
+                    file_name=form.file_name,
+                    content=form.content,
+                    page_count=form.page_count,
+                    cover=form.cover,
+                    text_pages=form.text_pages,
                 )
         except UploadBusyError:
             self._send_upload_busy()
@@ -1198,7 +1316,7 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
         *,
         required_fields: tuple[str, ...] = ("title", "subject", "folder"),
         file_field_name: str = "file",
-    ) -> tuple[dict[str, str], str, bytes]:
+    ) -> UploadForm:
         content_type = self.headers.get("Content-Type", "")
         if not content_type.lower().startswith("multipart/form-data;"):
             raise ValueError("Send the document as a multipart PDF upload.")
@@ -1241,6 +1359,7 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
         fields: dict[str, str] = {}
         file_name: str | None = None
         file_content: bytes | None = None
+        extras: dict[str, bytes] = {}
         for part in message.iter_parts():
             name = part.get_param("name", header="content-disposition")
             if not isinstance(name, str):
@@ -1251,6 +1370,11 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
                     raise ValueError("Upload one PDF at a time.")
                 file_name = part.get_filename()
                 file_content = payload
+                continue
+            if name in {"pageCount", "cover", "text"}:
+                # Made by the uploader's browser from the PDF. Only the
+                # first of each is looked at.
+                extras.setdefault(name, payload)
                 continue
             if name not in {"title", "subject", "folder", "description"}:
                 continue
@@ -1274,10 +1398,49 @@ class PortalRequestHandler(SimpleHTTPRequestHandler):
             if not fields.get(required, "").strip():
                 raise ValueError(f"Complete the {required} field.")
 
-        return fields, file_name, file_content
+        return UploadForm(
+            fields=fields,
+            file_name=file_name,
+            content=file_content,
+            page_count=self._parse_page_count(extras.get("pageCount", b"")),
+            cover=extras.get("cover"),
+            text_pages=self._parse_text_pages(extras.get("text", b"")),
+        )
+
+    @staticmethod
+    def _parse_page_count(payload: bytes) -> int:
+        text = payload.strip()
+        # Bytes only count ASCII digits; the length keeps int() cheap.
+        return int(text) if len(text) <= 9 and text.isdigit() else 0
+
+    @staticmethod
+    def _parse_text_pages(payload: bytes) -> tuple[str, ...]:
+        """Read the JSON list of page texts; () when it is not usable."""
+        if not payload or len(payload) > MAX_TEXT_BYTES:
+            return ()
+        try:
+            return clean_pages(json.loads(payload.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return ()
 
     def _serve_uploaded_file(self, material_id: str) -> None:
-        stored = self.repository.uploaded_file(material_id)
+        try:
+            stored = self.repository.uploaded_file(material_id)
+        except OSError as error:
+            # The PDF is not on this disk and the bucket that keeps it
+            # could not be reached just now.
+            self.log_error("Could not restore uploaded PDF: %s", error)
+            self._send_json(
+                503,
+                {
+                    "error": (
+                        "The document could not be loaded. "
+                        "Try again in a moment."
+                    )
+                },
+                headers={"Retry-After": "10"},
+            )
+            return
         if stored is None:
             self._send_json(404, {"error": "Document not found"})
             return
@@ -1410,6 +1573,41 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def connect_storage() -> tuple[S3ObjectStore | None, str]:
+    """Set up the optional S3 bucket and line the local files up with it.
+
+    Returns the store, or None when uploads stay on the local disk, and
+    the sentence that tells the operator which of the two is in use.
+    """
+    try:
+        config = S3Config.from_env(os.environ)
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from error
+    if config is None:
+        return None, "Uploads are stored locally."
+    store = S3ObjectStore(config)
+    try:
+        # A start that cannot read the bucket must stop here. Carrying on
+        # with an empty disk would serve the seed catalog and then save it
+        # over the real library.
+        store.check()
+        synced = sync_at_startup(
+            store,
+            catalog_path=DATA_FILE,
+            teachers_path=TEACHER_ACCOUNTS_FILE,
+            upload_dir=UPLOAD_ROOT,
+        )
+    except OSError as error:
+        raise SystemExit(
+            f"Cannot start with S3 storage: {error}"
+        ) from error
+    return store, (
+        f"Uploads are stored in {store.description}; the local disk is "
+        f"only a cache (catalog {BUCKET_SYNC_NOTES[synced['catalog']]}, "
+        f"teacher accounts {BUCKET_SYNC_NOTES[synced['teachers']]})."
+    )
+
+
 def main() -> None:
     args = parse_args()
     if args.host not in LOOPBACK_HOSTS and not (
@@ -1425,6 +1623,12 @@ def main() -> None:
             "CS_PORTAL_DATA_FILE must not point at the seed catalog "
             f"({SEED_DATA_FILE}); choose another path."
         )
+    if not SEED_DATA_FILE.is_file():
+        raise SystemExit(
+            f"The seed catalog {SEED_DATA_FILE} does not exist. Check "
+            "CS_PORTAL_SEED_FILE, or unset it to use the built-in library."
+        )
+    store, storage_note = connect_storage()
     if not DATA_FILE.exists():
         DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SEED_DATA_FILE, DATA_FILE)
@@ -1435,10 +1639,16 @@ def main() -> None:
             "to the website's HTTPS origin.",
             flush=True,
         )
-    repository = PortalRepository(DATA_FILE, UPLOAD_ROOT)
+    repository = PortalRepository(
+        DATA_FILE,
+        UPLOAD_ROOT,
+        store,
+        starter_text_path=STARTER_TEXT_FILE,
+    )
     teacher_accounts = TeacherAccountStore(
         TEACHER_ACCOUNTS_FILE,
         reserved_usernames=(TEACHER_USERNAME,),
+        store=store,
     )
     handler = partial(
         PortalRequestHandler,
@@ -1462,7 +1672,7 @@ def main() -> None:
 
     actual_port = server.server_address[1]
     print(f"CS Core Portal: http://{args.host}:{actual_port}", flush=True)
-    print("Uploads are stored locally. Press Ctrl+C to stop.")
+    print(f"{storage_note} Press Ctrl+C to stop.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

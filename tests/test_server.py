@@ -11,7 +11,8 @@ import unittest
 import uuid
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from tests.support import EMPTY_SEED, PROJECT_ROOT
+
 PDF = b"%PDF-1.4\n" + bytes(range(256)) * 40 + b"\nstartxref\n0\n%%EOF\n"
 ADMIN = {"username": "teacher123", "password": "admin@321"}
 INVITE_CODE = "classroom-secret-42"
@@ -21,14 +22,20 @@ PORTAL_VARIABLES = (
 
 
 class PortalServer:
-    """Run server.py on a free port with every data path in a temp folder."""
+    """Run server.py on a free port with every data path in a temp folder.
 
-    def __init__(self, **extra_environment):
+    The library starts with the seed's subjects and no documents, unless
+    `starter_documents` asks for the seed exactly as it ships.
+    """
+
+    def __init__(self, *, starter_documents=False, **extra_environment):
         self.directory = Path(tempfile.mkdtemp())
         environment = {
             name: value for name, value in os.environ.items()
             if not name.startswith(PORTAL_VARIABLES[0]) and name != "PORT"
         }
+        if not starter_documents:
+            environment["CS_PORTAL_SEED_FILE"] = str(EMPTY_SEED)
         environment.update(
             CS_PORTAL_DATA_FILE=str(self.directory / "catalog.json"),
             CS_PORTAL_TEACHER_ACCOUNTS_FILE=str(self.directory / "teachers.json"),
@@ -95,13 +102,20 @@ class PortalServer:
         return response.getheader("Set-Cookie").split(";")[0]
 
 
-def upload_form(fields, content, file_name="notes.pdf"):
+def upload_form(fields, content, file_name="notes.pdf", extra_files=None):
+    """Build a multipart upload; `extra_files` maps part names to bytes."""
     boundary = uuid.uuid4().hex
     parts = [
         f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
         f"{value}\r\n".encode("utf-8")
         for name, value in fields.items()
     ]
+    parts.extend(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; '
+        f'filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode("utf-8")
+        + data + b"\r\n"
+        for name, data in (extra_files or {}).items()
+    )
     parts.append(
         f'--{boundary}\r\nContent-Disposition: form-data; name="pdf"; '
         f'filename="{file_name}"\r\nContent-Type: application/pdf\r\n\r\n'.encode("utf-8")
@@ -392,6 +406,18 @@ class StartupTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("seed catalog", result.stderr)
+
+    def test_refuses_a_seed_file_that_does_not_exist(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        result = self.run_server(
+            CS_PORTAL_SEED_FILE=str(directory / "missing.json"),
+            CS_PORTAL_DATA_FILE=str(directory / "catalog.json"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertIn("CS_PORTAL_SEED_FILE", result.stderr)
+        self.assertEqual(os.listdir(directory), [])
 
 
 if __name__ == "__main__":

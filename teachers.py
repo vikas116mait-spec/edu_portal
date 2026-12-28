@@ -15,6 +15,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from object_store import JSON_CONTENT_TYPE, TEACHERS_KEY, S3ObjectStore
+
 PASSWORD_HASH_ITERATIONS = 600_000
 PASSWORD_MIN_LENGTH = 10
 PASSWORD_MAX_LENGTH = 256
@@ -58,8 +60,12 @@ class TeacherAccountStore:
         file_path: Path,
         *,
         reserved_usernames: tuple[str, ...] = (),
+        store: S3ObjectStore | None = None,
     ) -> None:
         self._file_path = file_path
+        # With a store the bucket is the source of truth and the file is a
+        # cache that the host may wipe on restart.
+        self._store = store
         self._lock = threading.RLock()
         self._reserved_usernames = {
             username.strip().lower() for username in reserved_usernames
@@ -290,6 +296,37 @@ class TeacherAccountStore:
         return accounts
 
     def _persist(self, accounts: dict[str, TeacherAccount]) -> None:
+        serialized = self._serialize(accounts)
+        if self._store is not None:
+            # The bucket goes first: if it refuses, nothing here changed.
+            self._store.put(
+                TEACHERS_KEY, serialized.encode("utf-8"), JSON_CONTENT_TYPE
+            )
+        try:
+            self._write_file(serialized)
+        except OSError:
+            if self._store is not None:
+                # The change is being abandoned, so the bucket must not
+                # keep it: put back the accounts this process still uses.
+                self._store.undo_put(
+                    TEACHERS_KEY,
+                    self._serialize(self._accounts).encode("utf-8"),
+                    JSON_CONTENT_TYPE,
+                )
+            raise
+
+    @staticmethod
+    def _serialize(accounts: dict[str, TeacherAccount]) -> str:
+        return json.dumps(
+            {"teachers": [
+                account.to_record()
+                for account in accounts.values()
+            ]},
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n"
+
+    def _write_file(self, serialized: str) -> None:
         self._file_path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=".teachers-",
@@ -300,16 +337,7 @@ class TeacherAccountStore:
         temporary_path = Path(temporary_name)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-                json.dump(
-                    {"teachers": [
-                        account.to_record()
-                        for account in accounts.values()
-                    ]},
-                    output,
-                    ensure_ascii=False,
-                    indent=2,
-                )
-                output.write("\n")
+                output.write(serialized)
                 output.flush()
                 os.fsync(output.fileno())
             os.chmod(temporary_path, 0o600)

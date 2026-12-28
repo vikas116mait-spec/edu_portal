@@ -9,3 +9,4 @@ storage/documents/
 __pycache__/
 data/sessions.json
 data/audit.log
+.claude/worktrees/

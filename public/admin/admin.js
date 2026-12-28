@@ -11,7 +11,28 @@
     uploadSubject: "",
     uploadFolder: "",
     editingMaterialId: "",
+    // The PDF chosen in the upload form: { file, ready, result }.
+    uploadPreview: null,
   };
+
+  // The cover picture is drawn from the first page in the teacher's browser,
+  // and the words on every page are read there so students can search them.
+  const COVER_WIDTH = 600;
+  const COVER_MAX_HEIGHT = 900;
+  const COVER_MAX_BYTES = 180 * 1024;
+  const COVER_ENCODINGS = [
+    ["image/webp", 0.82],
+    ["image/webp", 0.6],
+    ["image/jpeg", 0.8],
+    ["image/jpeg", 0.6],
+  ];
+  const PREVIEW_TIMEOUT_MS = 20000;
+  // Limits on the page text sent with a PDF; the server applies its own.
+  const TEXT_MAX_PAGES = 1500;
+  const TEXT_MAX_PAGE_CHARACTERS = 8000;
+  const TEXT_MAX_CHARACTERS = 300000;
+  const TEXT_MAX_BYTES = 900 * 1024;
+  const TEXT_BUDGET_MS = 10000;
 
   // The dialog lives outside .admin-shell so it survives a re-render
   // triggered by the action it confirms.
@@ -67,6 +88,256 @@
 
   function plural(count, word) {
     return count + " " + word + (count === 1 ? "" : "s");
+  }
+
+  // ---------- Preview of a chosen PDF ----------
+
+  let pdfjsPromise = null;
+
+  function loadPdfJs() {
+    if (!pdfjsPromise) {
+      pdfjsPromise = import("/vendor/pdfjs/pdf.min.mjs").then((pdfjs) => {
+        pdfjs.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/pdf.worker.min.mjs";
+        return pdfjs;
+      });
+      // A failed download should be retried with the next file.
+      pdfjsPromise.catch(() => {
+        pdfjsPromise = null;
+      });
+    }
+    return pdfjsPromise;
+  }
+
+  function canvasBlob(canvas, type, quality) {
+    return new Promise((resolve) => {
+      canvas.toBlob(resolve, type, quality);
+    });
+  }
+
+  function emptyDescription() {
+    return {
+      pageCount: 0,
+      canvas: null,
+      cover: null,
+      locked: false,
+      // One entry per page, in order; "" for a page without words.
+      text: [],
+      // True once nothing more will be added, finished or not.
+      done: false,
+    };
+  }
+
+  async function drawCover(pdf, result) {
+    const page = await pdf.getPage(1);
+    const scale = COVER_WIDTH / page.getViewport({ scale: 1 }).width;
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(Math.min(viewport.height, COVER_MAX_HEIGHT));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: context, viewport }).promise;
+    result.canvas = canvas;
+
+    for (const [type, quality] of COVER_ENCODINGS) {
+      const blob = await canvasBlob(canvas, type, quality);
+      // A browser that cannot write the format answers with a PNG.
+      if (blob && blob.type === type && blob.size <= COVER_MAX_BYTES) {
+        result.cover = blob;
+        break;
+      }
+    }
+  }
+
+  // Joins the pieces of text PDF.js finds on a page into one line of words.
+  function pageText(content) {
+    let text = "";
+    let lineEnded = false;
+    for (const item of content.items) {
+      if (typeof item.str !== "string") continue;
+      if (item.str) {
+        if (lineEnded) {
+          // A word broken over two lines ("algo-", "rithm") is joined again.
+          if (/\p{L}[-\u00ad]$/u.test(text.slice(-3)) && /^\p{Ll}/u.test(item.str)) {
+            text = text.slice(0, -1);
+          } else {
+            text += " ";
+          }
+          lineEnded = false;
+        }
+        text += item.str;
+      }
+      if (item.hasEOL) lineEnded = true;
+    }
+    return text.replace(/\s+/g, " ").trim().slice(0, TEXT_MAX_PAGE_CHARACTERS);
+  }
+
+  // Reads the words of each page until a limit is reached or time is up.
+  // Whatever was read by then is kept.
+  async function readText(pdf, result) {
+    const started = performance.now();
+    const lastPage = Math.min(pdf.numPages, TEXT_MAX_PAGES);
+    let length = 0;
+    for (let number = 1; number <= lastPage; number += 1) {
+      if (result.done || length >= TEXT_MAX_CHARACTERS ||
+          performance.now() - started > TEXT_BUDGET_MS) {
+        break;
+      }
+      let text = "";
+      try {
+        const page = await pdf.getPage(number);
+        text = pageText(await page.getTextContent());
+        page.cleanup();
+      } catch (error) {
+        // A page that cannot be read is simply not found by its words.
+      }
+      result.text.push(text);
+      length += text.length;
+    }
+  }
+
+  // Fills `result` with the page count, a picture of the first page and
+  // the words of the pages, calling onStep as each becomes known. It never
+  // rejects: a file that cannot be read leaves the result empty, and the
+  // server still decides whether the upload is a valid PDF.
+  async function describePdf(file, result, onStep) {
+    let task = null;
+    try {
+      const pdfjs = await loadPdfJs();
+      task = pdfjs.getDocument({
+        data: await file.arrayBuffer(),
+        isEvalSupported: false,
+      });
+      const pdf = await task.promise;
+      result.pageCount = pdf.numPages;
+      onStep();
+      try {
+        await drawCover(pdf, result);
+      } catch (error) {
+        console.warn("Could not draw the first page of this PDF:", error);
+      }
+      onStep();
+      await readText(pdf, result);
+    } catch (error) {
+      result.locked = error?.name === "PasswordException";
+      console.warn("Could not read this PDF:", error);
+    } finally {
+      result.done = true;
+      task?.destroy();
+    }
+  }
+
+  // Starts reading a PDF. `result` fills in as the work goes on and `ready`
+  // resolves with it when the work is over or has taken too long; what was
+  // read in time is still used.
+  function describePdfSoon(file, onStep = () => {}) {
+    const result = emptyDescription();
+    const ready = new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        result.done = true;
+        resolve(result);
+      }, PREVIEW_TIMEOUT_MS);
+      describePdf(file, result, onStep).then(() => {
+        window.clearTimeout(timer);
+        resolve(result);
+      });
+    });
+    return { result, ready };
+  }
+
+  // The preview of `file`, reusing the one made when it was chosen.
+  function previewFor(file) {
+    if (state.uploadPreview?.file === file) return state.uploadPreview.ready;
+    return describePdfSoon(file).ready;
+  }
+
+  // The page texts as the small JSON file sent beside the PDF, or null when
+  // no page has words. Pages are dropped from the end until it fits.
+  function textPart(pages) {
+    let kept = pages.slice();
+    while (kept.length && !kept[kept.length - 1]) kept.pop();
+    while (kept.length) {
+      const part = new Blob([JSON.stringify(kept)], { type: "application/json" });
+      if (part.size <= TEXT_MAX_BYTES) return part;
+      kept = kept.slice(0, Math.floor(kept.length * 0.8));
+    }
+    return null;
+  }
+
+  function titleFromFileName(name) {
+    const words = name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ").trim();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+
+  function renderUploadPreview() {
+    const box = app.querySelector("#admin-file-preview");
+    if (!box) return;
+    const preview = state.uploadPreview;
+    box.hidden = !preview;
+    box.textContent = "";
+    if (!preview) return;
+
+    const copy = document.createElement("div");
+    copy.className = "admin-file-preview-copy";
+    const name = document.createElement("strong");
+    name.textContent = preview.file.name;
+    const facts = document.createElement("span");
+    const note = document.createElement("span");
+    note.className = "admin-file-preview-note";
+    const result = preview.result;
+    const hasWords = result.text.some(Boolean);
+    facts.textContent = (result.pageCount
+      ? plural(result.pageCount, "page") + " · "
+      : "") + formatSize(preview.file.size) +
+      (result.done ? "" : result.pageCount ? " · reading the words…" : " · reading the file…");
+    if (result.locked) {
+      note.classList.add("is-warning");
+      note.textContent = "This PDF asks for a password, so the built-in " +
+        "reader cannot open it. Students would have to download it.";
+    } else if (result.canvas && (hasWords || !result.done)) {
+      note.textContent = hasWords
+        ? "The first page becomes the cover, and students can search the words inside."
+        : "The first page becomes the cover in the library.";
+    } else if (result.canvas) {
+      note.textContent = "The first page becomes the cover. No words were found " +
+        "inside (scanned pages?), so search finds this file by its title only.";
+    } else if (result.done) {
+      note.textContent = "No preview could be made. The file can still be uploaded.";
+    }
+    if (result.canvas) box.append(result.canvas);
+    copy.append(name, facts);
+    if (note.textContent) copy.append(note);
+    box.append(copy);
+  }
+
+  function previewChosenPdf(input) {
+    const file = input.files[0];
+    if (!file) {
+      state.uploadPreview = null;
+      renderUploadPreview();
+      return;
+    }
+    const title = input.form?.elements.title;
+    if (title && !title.value.trim()) title.value = titleFromFileName(file.name);
+
+    const preview = { file, result: null, ready: null };
+    const redraw = () => {
+      // Another file may have been chosen while this one was read.
+      if (state.uploadPreview === preview) renderUploadPreview();
+    };
+    Object.assign(preview, describePdfSoon(file, redraw));
+    state.uploadPreview = preview;
+    renderUploadPreview();
+    preview.ready.then(redraw);
+  }
+
+  function appendPreview(formData, preview) {
+    if (preview.pageCount) formData.append("pageCount", String(preview.pageCount));
+    if (preview.cover) formData.append("cover", preview.cover, "cover");
+    const words = textPart(preview.text);
+    if (words) formData.append("text", words, "text.json");
   }
 
   async function requestJson(url, options) {
@@ -233,12 +504,16 @@
     return [
       '<article class="admin-document-card">',
       '<div class="admin-document-main">',
-      '<span class="admin-document-icon" aria-hidden="true">PDF</span>',
+      material.coverUrl
+        ? '<img class="admin-document-cover" src="' + escapeHtml(material.coverUrl) +
+          '" alt="" loading="lazy" decoding="async" width="44" height="62">'
+        : '<span class="admin-document-icon" aria-hidden="true">PDF</span>',
       '<div class="admin-document-copy">',
       "<h3>" + escapeHtml(material.title) + "</h3>",
       "<p>" + escapeHtml(material.subject) + " / " +
         escapeHtml(material.folder) + "</p>",
       "<p>" + escapeHtml(material.fileName) + " · " +
+        (material.pageCount ? plural(material.pageCount, "page") + " · " : "") +
         formatSize(material.fileSize) + "</p>",
       material.description
         ? '<p class="admin-document-description">' +
@@ -483,6 +758,7 @@
       ' placeholder="Optional details about this PDF"></textarea></label>',
       '<label>PDF file<input id="admin-pdf-file" name="pdf" type="file"',
       ' accept=".pdf,application/pdf" required></label>',
+      '<div class="admin-file-preview" id="admin-file-preview" hidden></div>',
       '<p class="admin-file-hint">PDF only' +
         (maxFileMiB ? " · Up to " + maxFileMiB + " MiB" : "") + "</p>",
       '<button class="admin-primary-button admin-upload-button" id="admin-upload-submit"',
@@ -502,7 +778,10 @@
     restoreDrafts(drafts, submittedFormId);
     if (chosenFile) {
       app.querySelector("#admin-pdf-file").replaceWith(chosenFile);
+    } else {
+      state.uploadPreview = null;
     }
+    renderUploadPreview();
     renderFolderList();
     updateUploadFolderOptions();
     renderDocumentList();
@@ -599,11 +878,15 @@
     }
 
     submit.disabled = true;
-    setNotice("Uploading the PDF…", "pending");
+    setNotice("Reading the PDF…", "pending");
     try {
+      // Read the form now: the page may be redrawn while the preview is made.
+      const formData = new FormData(form);
+      appendPreview(formData, await previewFor(file));
+      setNotice("Uploading the PDF…", "pending");
       const result = await requestJson("/api/upload", {
         method: "POST",
-        body: new FormData(form),
+        body: formData,
       });
       state.uploadSubject = result.material.subject;
       state.uploadFolder = result.material.folder;
@@ -845,6 +1128,7 @@
     try {
       const formData = new FormData();
       formData.append("pdf", file);
+      appendPreview(formData, await describePdfSoon(file).ready);
       await requestJson(
         "/api/materials/" + encodeURIComponent(materialId) + "/replace-pdf",
         { method: "PUT", body: formData },
@@ -914,6 +1198,10 @@
     }
     if (target.id === "admin-upload-folder") {
       state.uploadFolder = target.value;
+      return;
+    }
+    if (target.id === "admin-pdf-file") {
+      previewChosenPdf(target);
       return;
     }
     if (target.matches("[data-edit-subject-select]")) {

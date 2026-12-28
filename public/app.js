@@ -6,8 +6,9 @@ let catalog = null;
 let catalogSource = "live";
 const LIVE_CATALOG_TIMEOUT_MS = 8000;
 const LIVE_CATALOG_RETRY_DELAYS_MS = [8000, 12000, 20000, 30000, 30000, 30000];
-const RECENT_DOCUMENT_COUNT = 5;
 const PALETTE_RESULT_LIMIT = 8;
+const SUBJECT_CARD_FOLDERS = 3;
+const VIEW_STORAGE_KEY = "cs-core-portal-view";
 
 const ICONS = {
   search: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>',
@@ -16,13 +17,15 @@ const ICONS = {
   download: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>',
   folder: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>',
   chevron: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
-  star: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.800-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.800z"/></svg>',
-  check: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.500L19 7.5"/></svg>',
+  star: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/></svg>',
+  check: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
   back: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>',
   minus: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>',
   plus: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>',
-  book: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.500C10 5 7 4.5 4 5v13c3-.500 6 0 8 1.5 2-1.5 5-2 8-1.500V5c-3-.500-6 0-8 1.500zM12 6.500v13"/></svg>',
+  book: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/></svg>',
   enter: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6v6a2 2 0 0 1-2 2H6M10 10l-4 4 4 4"/></svg>',
+  grid: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>',
+  list: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>',
 };
 
 function escapeHtml(value) {
@@ -108,6 +111,40 @@ function readCount(documents) {
   return documents.filter((item) => Library.isRead(item.id)).length;
 }
 
+// How far through a document the reader is, from 0 to 1.
+function readFraction(item) {
+  if (Library.isRead(item.id)) return 1;
+  const progress = Library.progress(item.id);
+  if (!progress || !(progress.pages > 1)) return 0;
+  return Math.min(Math.max((progress.page - 1) / (progress.pages - 1), 0), 1);
+}
+
+// The picture of a document's first page, when the site has one. Only
+// pictures this site serves itself are ever shown.
+function coverUrl(item) {
+  const url = item.coverUrl;
+  return typeof url === "string" && url.startsWith("/") && !url.startsWith("//")
+    ? url
+    : "";
+}
+
+// Covers or a plain list on subject pages; the choice stays in this browser.
+function documentView() {
+  try {
+    return window.localStorage.getItem(VIEW_STORAGE_KEY) === "list" ? "list" : "grid";
+  } catch (error) {
+    return "grid";
+  }
+}
+
+function setDocumentView(view) {
+  try {
+    window.localStorage.setItem(VIEW_STORAGE_KEY, view === "list" ? "list" : "grid");
+  } catch (error) {
+    // Without storage the choice lasts until the page is reloaded.
+  }
+}
+
 function findSubject(name) {
   return catalog.subjects.find((subject) => subject.name === name);
 }
@@ -175,7 +212,9 @@ function renderDocumentRow(item, { showLocation = false } = {}) {
   return [
     '<article class="doc-row" data-doc-id="' + escapeHtml(item.id) + '"' +
       documentState(item) + ">",
-    '<span class="doc-icon" aria-hidden="true">PDF</span>',
+    coverUrl(item)
+      ? '<span class="doc-thumb" aria-hidden="true">' + renderCoverPicture(item) + "</span>"
+      : '<span class="doc-icon" aria-hidden="true">PDF</span>',
     "<div>",
     '<div class="doc-headline"><h3 class="doc-title">' + titleLink +
       escapeHtml(item.title) + "</a></h3>" +
@@ -186,6 +225,7 @@ function renderDocumentRow(item, { showLocation = false } = {}) {
       : "",
     '<p class="doc-meta">' + location +
       "<span>" + escapeHtml(item.fileName) + "</span>" +
+      (item.pageCount ? "<span>" + plural(item.pageCount, "page") + "</span>" : "") +
       "<span>" + formatSize(item.fileSize) + "</span>" +
       (added ? "<span>Added " + escapeHtml(added) + "</span>" : "") + "</p>",
     "</div>",
@@ -195,6 +235,106 @@ function renderDocumentRow(item, { showLocation = false } = {}) {
       escapeHtml(item.title) + ' in a new tab">' +
       (readable ? "New tab " : "Open ") + ICONS.open + "</a></div>",
     "</article>",
+  ].join("");
+}
+
+// A drawn stand-in for a first page, in the subject's colour, for documents
+// that have no picture of their own.
+function renderGeneratedCover(item, subject) {
+  return '<span class="cover-gen" aria-hidden="true"><span class="cover-gen-band">' +
+    (subject ? subjectArt(subject, subjectHue(subject)) : "") +
+    "<b>" + escapeHtml(subject ? subject.code : "PDF") + "</b><strong>" +
+    escapeHtml(item.title) + "</strong></span>" +
+    '<span class="cover-gen-lines">' + "<i></i>".repeat(7) + "</span></span>";
+}
+
+function renderCoverPicture(item, { eager = false } = {}) {
+  const url = coverUrl(item);
+  if (!url) return renderGeneratedCover(item, findSubject(item.subject));
+  return '<img class="cover-img" src="' + escapeHtml(url) +
+    '" alt="" width="600" height="849" decoding="async"' +
+    (eager ? "" : ' loading="lazy"') + ' data-cover-for="' +
+    escapeHtml(item.id) + '">';
+}
+
+// A document shown as its first page, with its state drawn on top.
+function renderCoverCard(item) {
+  const subject = findSubject(item.subject);
+  const readable = canRead(item);
+  const link = readable
+    ? '<a href="' + escapeHtml(readerUrl(item)) + '" data-nav>'
+    : '<a href="' + escapeHtml(item.pdfUrl) +
+      '" target="_blank" rel="noopener noreferrer">';
+  const fraction = readFraction(item);
+  const details = [
+    item.pageCount ? plural(item.pageCount, "page") : "",
+    formatSize(item.fileSize),
+  ].filter(Boolean).join(" · ");
+  return [
+    '<article class="cover-card" data-doc-id="' + escapeHtml(item.id) + '"' +
+      documentState(item) + ' style="--hue:' +
+      (subject ? subjectHue(subject) : 232) + '">',
+    '<div class="cover-frame">' + renderCoverPicture(item) +
+      '<span class="cover-flags"><span class="doc-flag doc-flag-read">' +
+      ICONS.check + 'Read</span><span class="doc-flag doc-flag-offline">Offline</span></span>' +
+      (fraction > 0 && fraction < 1
+        ? '<span class="read-progress cover-progress" style="--done:' +
+          fraction.toFixed(3) + '"><i></i></span>'
+        : "") +
+      '<span class="cover-open" aria-hidden="true">' + (readable ? "Read " : "Open ") +
+      (readable ? ICONS.arrow : ICONS.open) + "</span></div>",
+    '<h3 class="cover-title">' + link + escapeHtml(item.title) + "</a></h3>",
+    '<p class="cover-sub">' + escapeHtml(item.subject) + " · " +
+      escapeHtml(item.folder) + "</p>",
+    '<p class="cover-meta">' + details + "</p>",
+    renderSaveButton(item, " cover-save"),
+    "</article>",
+  ].join("");
+}
+
+// A document on a subject page: its first page beside what it is about.
+function renderDocumentCard(item) {
+  const subject = findSubject(item.subject);
+  const readable = canRead(item);
+  const added = formatDate(item.createdAt);
+  const fraction = readFraction(item);
+  const link = readable
+    ? '<a href="' + escapeHtml(readerUrl(item)) + '" data-nav>'
+    : '<a href="' + escapeHtml(item.pdfUrl) +
+      '" target="_blank" rel="noopener noreferrer">';
+  return [
+    '<article class="doc-card" data-doc-id="' + escapeHtml(item.id) + '"' +
+      documentState(item) + ' style="--hue:' +
+      (subject ? subjectHue(subject) : 232) + '">',
+    '<div class="doc-card-cover">' + renderCoverPicture(item) +
+      (fraction > 0 && fraction < 1
+        ? '<span class="read-progress cover-progress" style="--done:' +
+          fraction.toFixed(3) + '"><i></i></span>'
+        : "") + "</div>",
+    '<div class="doc-card-body">',
+    '<h3 class="doc-card-title">' + link + escapeHtml(item.title) + "</a></h3>",
+    item.description
+      ? '<p class="doc-card-desc">' + escapeHtml(item.description) + "</p>"
+      : "",
+    '<p class="doc-meta">' +
+      (item.pageCount ? "<span>" + plural(item.pageCount, "page") + "</span>" : "") +
+      "<span>" + formatSize(item.fileSize) + "</span>" +
+      (added ? "<span>Added " + escapeHtml(added) + "</span>" : "") + "</p>",
+    '<div class="doc-card-actions"><span class="doc-card-read" aria-hidden="true">' +
+      (readable ? "Read " + ICONS.arrow : "Open " + ICONS.open) + "</span>" +
+      '<span class="doc-flag doc-flag-read">' + ICONS.check + "Read</span>" +
+      '<span class="doc-flag doc-flag-offline">Offline</span>' +
+      '<span class="doc-card-buttons">' + renderSaveButton(item) +
+      (readable
+        ? '<a class="btn btn-icon" href="' + escapeHtml(item.pdfUrl) +
+          '" download="' + escapeHtml(item.fileName) + '" aria-label="Download ' +
+          escapeHtml(item.title) + '" title="Download">' + ICONS.download + "</a>" +
+          '<a class="btn btn-icon" href="' + escapeHtml(item.pdfUrl) +
+          '" target="_blank" rel="noopener noreferrer" aria-label="Open ' +
+          escapeHtml(item.title) + ' in a new tab" title="Open in a new tab">' +
+          ICONS.open + "</a>"
+        : "") + "</span></div>",
+    "</div></article>",
   ].join("");
 }
 
@@ -209,173 +349,31 @@ function renderSubjectCard(subject) {
   const documents = subjectDocuments(subject.name);
   const documentCount = documents.length;
   const read = readCount(documents);
+  const folders = subject.folders.slice(0, SUBJECT_CARD_FOLDERS);
+  const more = subject.folders.length - folders.length;
   return [
     '<a class="subject-card" href="' + escapeHtml(subjectUrl(subject)) +
       '" data-nav data-spot data-tilt data-reveal style="--hue:' +
       subjectHue(subject) + '">',
     '<span class="subject-cover">' + subjectArt(subject, subjectHue(subject)) +
       '<span class="subject-code">' + escapeHtml(subject.code) + "</span></span>",
-    '<span class="subject-card-top">' + subjectTile(subject) + "</span>",
+    '<span class="subject-card-top">' + subjectTile(subject) +
+      '<span class="subject-count">' + plural(documentCount, "document") + "</span></span>",
     '<div class="subject-card-copy"><h3>' + escapeHtml(subject.name) + "</h3>" +
       (subject.description
         ? "<p>" + escapeHtml(subject.description) + "</p>"
         : "") + "</div>",
+    folders.length
+      ? '<span class="subject-folders">' + folders.map((name) =>
+        "<span>" + escapeHtml(name) + "</span>").join("") +
+        (more > 0 ? "<span>+" + more + "</span>" : "") + "</span>"
+      : "",
     '<span class="subject-card-foot"><span>' +
-      plural(subject.folders.length, "folder") + " · " +
-      plural(documentCount, "document") +
-      (read ? " · " + read + " read" : "") + "</span>" + ICONS.arrow + "</span>",
+      plural(subject.folders.length, "folder") +
+      (read ? " · " + read + " of " + documentCount + " read" : "") +
+      "</span><b>Open " + ICONS.arrow + "</b></span>",
     renderProgress(documents),
     "</a>",
-  ].join("");
-}
-
-// Decorative cards that float beside the headline on wide screens.
-function renderHeroFloats() {
-  return [
-    '<div class="hero-floats" aria-hidden="true">',
-    '<div class="float float-a" style="--depth:22"><div class="float-card float-code">',
-    '<p><i class="c1">def</i> <i class="c2">find</i>(notes, topic):</p>',
-    '<p class="in"><i class="c1">for</i> page <i class="c1">in</i> notes:</p>',
-    '<p class="in2"><i class="c1">if</i> topic <i class="c1">in</i> page:</p>',
-    '<p class="in3"><i class="c1">return</i> page<b class="caret"></b></p>',
-    "</div></div>",
-    '<div class="float float-b" style="--depth:-14"><div class="float-card float-file">',
-    '<span class="doc-icon">PDF</span><span><strong>Unit 3 notes</strong><small>Ready to read</small></span>',
-    '<span class="float-check"><svg class="icon" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.500L19 7.5"/></svg></span>',
-    "</div></div>",
-    '<div class="float float-c" style="--depth:-20;--hue:265"><div class="float-card float-art">' +
-      subjectArt({ name: "tree" }, 265) + "</div></div>",
-    '<div class="float float-d" style="--depth:16"><div class="float-card float-folder">' +
-      ICONS.folder + "<span><strong>Chapter 2</strong><small>6 documents</small></span>" +
-      '<span class="float-bars"><i></i><i></i><i></i></span></div></div>',
-    "</div>",
-  ].join("");
-}
-
-function renderSteps() {
-  const steps = [
-    ["pick", "Pick a subject", "Every course has its own page, colour and artwork so it is easy to spot."],
-    ["open", "Open a folder", "Units and chapters keep each topic's documents together."],
-    ["read", "Read or download", "Open a PDF in the browser, or save it for when you are offline."],
-  ];
-  return [
-    '<section class="section" aria-labelledby="steps-title">',
-    '<div class="section-head"><h2 id="steps-title">How it works</h2><p>3 steps</p></div>',
-    '<ol class="steps">',
-    steps.map(([art, title, copy], index) =>
-      '<li class="step-card" data-spot data-reveal style="--hue:' +
-      [232, 268, 168][index] + '"><span class="step-art">' + STEP_ART[art] +
-      '</span><span class="step-number">' + (index + 1) + "</span><h3>" +
-      title + "</h3><p>" + copy + "</p></li>").join(""),
-    "</ol></section>",
-  ].join("");
-}
-
-function renderTeacherBand() {
-  return [
-    '<section class="teacher-band" data-reveal aria-labelledby="teacher-band-title">',
-    '<div class="teacher-band-glow" aria-hidden="true"></div>',
-    '<div><h2 id="teacher-band-title">Teaching one of these courses?</h2>',
-    "<p>Sign in to add subjects, organise folders and upload PDFs. Students see new documents straight away.</p></div>",
-    '<a class="btn btn-on-accent" href="/login/">Teacher sign in ' + ICONS.arrow + "</a>",
-    "</section>",
-  ].join("");
-}
-
-function renderContinueReading() {
-  const last = Library.lastOpened();
-  const item = last && findDocument(last.id);
-  if (!item || !canRead(item)) return "";
-  const subject = findSubject(item.subject);
-  const done = last.pages ? Math.min(last.page / last.pages, 1) : 0;
-  return [
-    '<a class="continue-card" href="' + escapeHtml(readerUrl(item)) +
-      '" data-nav data-spot data-reveal style="--hue:' +
-      (subject ? subjectHue(subject) : 232) + '">',
-    '<span class="continue-icon" aria-hidden="true">' + ICONS.book + "</span>",
-    '<span class="continue-copy"><small>Continue reading</small><strong>' +
-      escapeHtml(item.title) + "</strong><span>" + escapeHtml(item.subject) +
-      " / " + escapeHtml(item.folder) + " · page " + last.page + " of " +
-      last.pages + "</span></span>",
-    '<span class="read-progress" style="--done:' + done.toFixed(3) + '"><i></i></span>',
-    '<span class="continue-go" aria-hidden="true">Resume ' + ICONS.arrow + "</span>",
-    "</a>",
-  ].join("");
-}
-
-function renderSavedSection() {
-  const saved = Library.savedIds().map(findDocument).filter(Boolean);
-  if (!saved.length) return "";
-  return '<section class="section" aria-labelledby="saved-title">' +
-    '<div class="section-head"><h2 id="saved-title">Saved</h2><p>' +
-    saved.length + " on this device</p></div>" +
-    '<div class="doc-list">' +
-    saved.map((item) => renderDocumentRow(item, { showLocation: true })).join("") +
-    "</div></section>";
-}
-
-function searchExamples() {
-  const names = [];
-  catalog.subjects.forEach((subject) => {
-    names.push(subject.name);
-    if (subject.folders[0]) names.push(subject.folders[0]);
-  });
-  return names.filter((name) => name.length <= 28).slice(0, 8);
-}
-
-function renderHome() {
-  const folderCount = catalog.subjects.reduce(
-    (total, subject) => total + subject.folders.length,
-    0,
-  );
-  const recent = [...catalog.materials]
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-    .slice(0, RECENT_DOCUMENT_COUNT);
-
-  document.title = "CS Core Portal — Computer science study library";
-  app.innerHTML = [
-    '<div class="page">',
-    renderCatalogNotice(),
-    '<section class="hero" data-parallax aria-labelledby="hero-title">',
-    '<div class="hero-aurora" aria-hidden="true"><i></i><i></i><i></i><b></b></div>',
-    renderHeroFloats(),
-    '<span class="eyebrow"><span class="eyebrow-dot' +
-      (catalogSource === "live" ? "" : " is-saved") + '"></span>' +
-      "Computer science study library</span>",
-    '<h1 id="hero-title" tabindex="-1">Every note, <em>one search</em> away.</h1>',
-    '<p class="hero-copy">Subjects, units and study PDFs from your teachers, organised so you can find the right page in seconds.</p>',
-    '<button class="hero-search" type="button" data-open-search aria-label="Search subjects, folders and documents">' +
-      ICONS.search + '<span aria-hidden="true" data-typewriter="' +
-      escapeHtml(JSON.stringify(searchExamples())) +
-      '">Search subjects, folders and documents</span>' +
-      '<span class="kbd-group" aria-hidden="true"><kbd class="kbd" data-shortcut-key></kbd><kbd class="kbd">K</kbd></span></button>',
-    '<p class="stats" data-reveal>' + [
-      [catalog.subjects.length, "subjects"],
-      [folderCount, "folders"],
-      [catalog.materials.length, "documents"],
-    ].map(([count, label]) =>
-      '<span><strong data-count="' + count + '">' + count + "</strong>" +
-      label + "</span>").join("") + "</p>",
-    "</section>",
-    renderContinueReading(),
-    '<section class="section" aria-labelledby="subjects-title">',
-    '<div class="section-head"><h2 id="subjects-title">Subjects</h2><p>' +
-      catalog.subjects.length + " total</p></div>",
-    '<div class="subject-grid">' +
-      catalog.subjects.map(renderSubjectCard).join("") + "</div>",
-    "</section>",
-    '<div id="saved-section">' + renderSavedSection() + "</div>",
-    recent.length
-      ? '<section class="section" aria-labelledby="recent-title">' +
-        '<div class="section-head"><h2 id="recent-title">Recently added</h2><p>Latest ' +
-        recent.length + "</p></div>" +
-        '<div class="doc-list" data-reveal>' +
-        recent.map((item) => renderDocumentRow(item, { showLocation: true }))
-          .join("") + "</div></section>"
-      : "",
-    renderSteps(),
-    renderTeacherBand(),
-    "</div>",
   ].join("");
 }
 
@@ -396,10 +394,13 @@ function renderFolderSections(subject, query) {
       '<div class="folder-section-head">' + ICONS.folder +
         '<h2 id="folder-title-' + index + '">' + escapeHtml(folderName) +
         "</h2><span>" + plural(visible.length, "document") + "</span></div>",
-      visible.length
-        ? '<div class="doc-list">' +
-          visible.map((item) => renderDocumentRow(item)).join("") + "</div>"
-        : '<p class="empty">No documents in this folder yet.</p>',
+      !visible.length
+        ? '<p class="folder-empty">No documents in this folder yet.</p>'
+        : documentView() === "list"
+          ? '<div class="doc-list">' +
+            visible.map((item) => renderDocumentRow(item)).join("") + "</div>"
+          : '<div class="doc-cards">' +
+            visible.map((item) => renderDocumentCard(item)).join("") + "</div>",
       "</section>",
     ].join("");
   }).join("");
@@ -447,11 +448,16 @@ function renderSubject(subject, query = "") {
           "</span></a></li>").join("") + "</ul></nav>"
       : "<span></span>",
     "<div>",
-    '<label class="filter">' + ICONS.search +
+    '<div class="subject-tools"><label class="filter">' + ICONS.search +
       '<input id="subject-filter" type="search" autocomplete="off" value="' +
       escapeHtml(query) + '" placeholder="Filter documents in ' +
       escapeHtml(subject.name) + '" aria-label="Filter documents in ' +
-      escapeHtml(subject.name) + '"></label>',
+      escapeHtml(subject.name) + '"></label>' +
+      '<div class="view-toggle" role="group" aria-label="Show documents as">' +
+      [["grid", "Cards"], ["list", "List"]].map(([view, label]) =>
+        '<button type="button" data-view="' + view + '" aria-pressed="' +
+        (documentView() === view) + '" title="' + label + '" aria-label="' +
+        label + '">' + ICONS[view] + "</button>").join("") + "</div></div>",
     '<div id="folder-sections">' + renderFolderSections(subject, query) + "</div>",
     "</div></div></div>",
   ].join("");
@@ -544,8 +550,9 @@ function renderReaderPage(item) {
   ].join("");
 
   const saved = Library.progress(item.id);
+  const asked = /^#page=(\d+)$/.exec(window.location.hash);
   openReader(item, app.querySelector(".reader"), {
-    startPage: saved?.page || 1,
+    startPage: asked ? Number(asked[1]) : saved?.page || 1,
     onPage(page, pages) {
       Library.setProgress(item.id, page, pages);
       // Reaching the last page counts as having read the document.
@@ -591,10 +598,10 @@ function updateDocumentStates() {
   const savedSection = document.querySelector("#saved-section");
   if (savedSection) {
     // Rebuild only when the list itself changed, so focus stays put.
-    const shown = [...savedSection.querySelectorAll("[data-doc-id]")]
+    const shown = [...savedSection.querySelectorAll("[data-saved-list] [data-doc-id]")]
       .map((row) => row.dataset.docId).join("|");
     if (shown !== Library.savedIds().filter(findDocument).join("|")) {
-      savedSection.innerHTML = renderSavedSection();
+      savedSection.innerHTML = renderShelf();
     }
   }
 }
@@ -641,8 +648,39 @@ async function toggleSaved(id) {
   }
 }
 
+function renderFooterSubjects() {
+  const list = document.querySelector("[data-footer-subjects]");
+  if (!list) return;
+  list.innerHTML = catalog.subjects.slice(0, 6).map((subject) =>
+    '<li><a href="' + escapeHtml(subjectUrl(subject)) + '" data-nav>' +
+    escapeHtml(subject.name) + "</a></li>").join("");
+}
+
+// The address the page on screen was drawn for, without its fragment.
+let renderedRoute = "";
+
+// Follows a URL fragment: "#page=3" turns the open document to that page,
+// anything else scrolls to the element with that id. A fragment is free
+// text, so it is looked up by id and never used as a selector.
+function followHash(hash) {
+  const page = /^#page=(\d+)$/.exec(hash);
+  if (page) {
+    readerGoToPage(Number(page[1]));
+    return;
+  }
+  let target = null;
+  try {
+    target = document.getElementById(decodeURIComponent(hash.slice(1)));
+  } catch {
+    // Not valid percent-encoding, so there is nothing to scroll to.
+  }
+  target?.scrollIntoView({ block: "start" });
+}
+
 function renderRoute({ query = "" } = {}) {
   closeReader();
+  renderedRoute = window.location.pathname + window.location.search;
+  renderFooterSubjects();
   const parameters = new URLSearchParams(window.location.search);
   const requested = parameters.get("subject");
   const requestedDocument = parameters.get("doc");
@@ -686,11 +724,14 @@ function navigate(url) {
   }
   if (!samePage) {
     renderRoute();
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: "instant" });
   }
   if (target.hash) {
-    document.querySelector(target.hash)?.scrollIntoView({ block: "start" });
-  } else if (!samePage) {
+    followHash(target.hash);
+  } else if (samePage) {
+    // A link to the page already on screen goes back to its top.
+    window.scrollTo({ top: 0 });
+  } else {
     // Tell keyboard and screen-reader users the page changed.
     app.querySelector("h1")?.focus({ preventScroll: true });
   }
@@ -713,6 +754,121 @@ function refreshPortal() {
 let palette = null;
 let paletteItems = [];
 let paletteIndex = 0;
+
+// Words inside documents are looked up on the server while the reader
+// types. `inside` holds the search for the text now in the box.
+const INSIDE_MIN_QUERY_LENGTH = 3;
+const INSIDE_MAX_QUERY_LENGTH = 80;
+const INSIDE_DELAY_MS = 250;
+const INSIDE_TIMEOUT_MS = 12000;
+const INSIDE_CACHE_LIMIT = 40;
+const insideCache = new Map();
+let inside = { query: "", pending: false, results: [] };
+let insideTimer = 0;
+let insideRequest = null;
+
+function cancelInsideSearch() {
+  window.clearTimeout(insideTimer);
+  insideRequest?.abort();
+  insideRequest = null;
+}
+
+async function fetchInsideResults(query) {
+  const request = new AbortController();
+  insideRequest = request;
+  const timeout = window.setTimeout(() => request.abort(), INSIDE_TIMEOUT_MS);
+  try {
+    const response = await fetch("/api/search?q=" + encodeURIComponent(query), {
+      headers: { Accept: "application/json" },
+      signal: request.signal,
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    return Array.isArray(payload.results) ? payload.results : null;
+  } catch {
+    // Offline, a sleeping server, or a newer search took over.
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+// Starts looking for the words inside the documents. The palette is drawn
+// again when the answer arrives; a search that fails just shows nothing,
+// because the other groups never need the server.
+function searchInside(rawQuery) {
+  cancelInsideSearch();
+  const query = rawQuery.trim().replace(/\s+/g, " ");
+  const search = { query, pending: false, results: [] };
+  inside = search;
+  if (catalogSource !== "live" || query.length < INSIDE_MIN_QUERY_LENGTH ||
+      query.length > INSIDE_MAX_QUERY_LENGTH) {
+    return;
+  }
+  const key = query.toLowerCase();
+  if (insideCache.has(key)) {
+    search.results = insideCache.get(key);
+    return;
+  }
+  search.pending = true;
+  insideTimer = window.setTimeout(async () => {
+    const results = await fetchInsideResults(query);
+    if (results) {
+      if (insideCache.size >= INSIDE_CACHE_LIMIT) {
+        insideCache.delete(insideCache.keys().next().value);
+      }
+      insideCache.set(key, results);
+    }
+    // The reader has typed something else since.
+    if (inside !== search) return;
+    search.pending = false;
+    search.results = results || [];
+    if (palette?.open) renderPaletteResults();
+  }, INSIDE_DELAY_MS);
+}
+
+// The matches inside documents that are still in the library.
+function insideItems() {
+  const items = [];
+  inside.results.forEach((result) => {
+    const item = result && findDocument(result.id);
+    const subject = item && findSubject(item.subject);
+    const page = Math.floor(Number(result?.page));
+    if (!subject || !(page >= 1)) return;
+    items.push({
+      type: "inside",
+      subject,
+      document: item,
+      page,
+      pages: Math.max(1, Math.floor(Number(result.pages)) || 1),
+      snippet: typeof result.snippet === "string" ? result.snippet : "",
+    });
+  });
+  return items;
+}
+
+// A piece of page text as HTML, with the words searched for marked.
+function markWords(snippet, query) {
+  const words = [...new Set(query.toLowerCase().split(/\s+/))]
+    .filter((word) => word.length >= 2)
+    .sort((first, second) => second.length - first.length)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!words.length) return escapeHtml(snippet);
+  let pattern;
+  try {
+    pattern = new RegExp(words.join("|"), "giu");
+  } catch {
+    return escapeHtml(snippet);
+  }
+  let html = "";
+  let end = 0;
+  for (const match of snippet.matchAll(pattern)) {
+    html += escapeHtml(snippet.slice(end, match.index)) + "<mark>" +
+      escapeHtml(match[0]) + "</mark>";
+    end = match.index + match[0].length;
+  }
+  return html + escapeHtml(snippet.slice(end));
+}
 
 function searchCatalog(query) {
   const results = [];
@@ -755,58 +911,85 @@ function renderPaletteItem(item, index) {
     visual = '<span class="folder-tile" aria-hidden="true">' + ICONS.folder + "</span>";
     title = item.folderName;
     detail = "Folder in " + item.subject.name;
-  } else if (item.type === "document") {
-    visual = '<span class="doc-icon" aria-hidden="true">PDF</span>';
+  } else if (item.type === "document" || item.type === "inside") {
+    visual = coverUrl(item.document)
+      ? '<span class="doc-thumb" aria-hidden="true">' +
+        renderCoverPicture(item.document) + "</span>"
+      : '<span class="doc-icon" aria-hidden="true">PDF</span>';
     title = item.document.title;
     detail = item.subject.name + " / " + item.document.folder + " · " +
       formatSize(item.document.fileSize);
+  }
+  let snippet = "";
+  if (item.type === "inside") {
+    detail = "Page " + item.page +
+      (item.pages > 1 ? " and " + plural(item.pages - 1, "more page") : "") +
+      " · " + item.subject.name;
+    snippet = '<small class="palette-snippet">' +
+      markWords(item.snippet, inside.query) + "</small>";
   }
   return '<button class="palette-item" type="button" role="option" id="palette-item-' +
     index + '" data-palette-index="' + index + '" aria-selected="' +
     (index === paletteIndex) + '" tabindex="-1">' + visual +
     "<span><strong>" + escapeHtml(title) + "</strong><small>" +
-    escapeHtml(detail) + "</small></span>" + ICONS.enter + "</button>";
+    escapeHtml(detail) + "</small>" + snippet + "</span>" + ICONS.enter + "</button>";
 }
 
 function renderPaletteResults() {
   const input = palette.querySelector("input");
   const list = palette.querySelector(".palette-results");
   const query = input.value;
+  // Matches inside documents arrive later, so they are listed last and
+  // never move the rows already on screen.
   const groups = [
     ["subject", "Subjects"],
     ["folder", "Folders"],
     ["document", "Documents"],
+    ["inside", "Inside documents"],
   ];
-  const all = searchCatalog(query);
+  const all = searchCatalog(query).concat(insideItems());
   // Keep each group short so every kind of match stays visible.
   paletteItems = groups.flatMap(([type]) =>
     all.filter((item) => item.type === type).slice(0, PALETTE_RESULT_LIMIT));
   paletteIndex = Math.min(paletteIndex, Math.max(0, paletteItems.length - 1));
 
-  if (!paletteItems.length) {
+  if (!paletteItems.length && !inside.pending) {
     list.innerHTML = '<p class="palette-empty">No matches for “' +
-      escapeHtml(query) + "”. Try a subject, folder, title or file name.</p>";
+      escapeHtml(query) + "”. Try a subject, a title, or a word from inside a document.</p>";
     input.removeAttribute("aria-activedescendant");
     return;
   }
   list.innerHTML = groups.map(([type, label]) => {
-    const rows = paletteItems
+    let rows = paletteItems
       .map((item, index) => (item.type === type ? renderPaletteItem(item, index) : ""))
       .join("");
+    if (type === "inside" && inside.pending) {
+      rows = '<p class="palette-pending" role="status"><i aria-hidden="true"></i>Looking inside the documents…</p>';
+    }
     return rows ? '<p class="palette-group">' + label + "</p>" + rows : "";
-  }).join("");
-  input.setAttribute("aria-activedescendant", "palette-item-" + paletteIndex);
-  list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }).join("") + (query.trim() && query.trim().length < INSIDE_MIN_QUERY_LENGTH &&
+      catalogSource === "live"
+    ? '<p class="palette-hint">Type ' + INSIDE_MIN_QUERY_LENGTH +
+      " or more letters to search the words inside documents too.</p>"
+    : "");
+  if (paletteItems.length) {
+    input.setAttribute("aria-activedescendant", "palette-item-" + paletteIndex);
+    list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  } else {
+    input.removeAttribute("aria-activedescendant");
+  }
 }
 
 function choosePaletteItem(item) {
   if (!item) return;
   palette.close();
-  if (item.type === "document") {
+  if (item.type === "document" || item.type === "inside") {
+    // A match inside a document opens it at the page with the words.
+    const page = item.type === "inside" ? "#page=" + item.page : "";
     if (canRead(item.document)) {
-      navigate(readerUrl(item.document));
+      navigate(readerUrl(item.document) + page);
     } else {
-      window.open(item.document.pdfUrl, "_blank", "noopener,noreferrer");
+      window.open(item.document.pdfUrl + page, "_blank", "noopener,noreferrer");
     }
   } else {
     navigate(subjectUrl(item.subject, item.folderIndex));
@@ -821,8 +1004,8 @@ function buildPalette() {
     '<label class="palette-input">' + ICONS.search,
     '<input type="search" autocomplete="off" spellcheck="false" role="combobox"',
     ' aria-expanded="true" aria-controls="palette-results" aria-autocomplete="list"',
-    ' placeholder="Search subjects, folders and documents" aria-label="Search the library">',
-    '<kbd class="kbd">Esc</kbd></label>',
+    ' aria-label="Search the library">',
+    '<button class="kbd palette-close" type="button" data-close-palette aria-label="Close search">Esc</button></label>',
     '<div class="palette-results" id="palette-results" role="listbox" aria-label="Search results"></div>',
     '<div class="palette-foot" aria-hidden="true"><span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> to move</span>',
     '<span><kbd class="kbd">↵</kbd> to open</span><span><kbd class="kbd">Esc</kbd> to close</span></div>',
@@ -832,7 +1015,14 @@ function buildPalette() {
   const input = palette.querySelector("input");
   input.addEventListener("input", () => {
     paletteIndex = 0;
+    searchInside(input.value);
     renderPaletteResults();
+  });
+  palette.addEventListener("close", () => {
+    // The event arrives a moment later; the search may be open again by then.
+    if (palette.open) return;
+    cancelInsideSearch();
+    if (palette.contains(document.activeElement)) document.activeElement.blur();
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -844,11 +1034,15 @@ function buildPalette() {
     } else if (event.key === "Enter") {
       event.preventDefault();
       choosePaletteItem(paletteItems[paletteIndex]);
+    } else if (event.key === "Escape") {
+      // One press closes; some browsers would only empty the box first.
+      event.preventDefault();
+      palette.close();
     }
   });
   palette.addEventListener("click", (event) => {
     // A click on the dialog element itself is a click on the backdrop.
-    if (event.target === palette) {
+    if (event.target === palette || event.target.closest("[data-close-palette]")) {
       palette.close();
       return;
     }
@@ -871,7 +1065,12 @@ function openPalette() {
   if (palette.open) return;
   const input = palette.querySelector("input");
   input.value = "";
+  // The longer wording does not fit the box on a phone.
+  input.placeholder = window.matchMedia("(max-width: 640px)").matches
+    ? "Search the library"
+    : "Search titles and words inside documents";
   paletteIndex = 0;
+  searchInside("");
   renderPaletteResults();
   palette.showModal();
   input.focus();
@@ -911,6 +1110,13 @@ function bindPortalEvents() {
       installPrompt?.prompt();
       return;
     }
+    const viewButton = event.target.closest("[data-view]");
+    if (viewButton) {
+      setDocumentView(viewButton.dataset.view);
+      refreshPortal();
+      document.querySelector('[data-view="' + documentView() + '"]')?.focus();
+      return;
+    }
     if (event.target.closest("[data-retry-catalog]")) {
       catalogSource = "saved";
       refreshPortal();
@@ -928,8 +1134,10 @@ function bindPortalEvents() {
   });
 
   document.addEventListener("keydown", (event) => {
+    // Just after the search closes, focus can still sit on its hidden box.
     const typing = event.target instanceof Element &&
-      event.target.closest("input, textarea, select, [contenteditable]");
+      event.target.closest("input, textarea, select, [contenteditable]") &&
+      !event.target.closest("dialog:not([open])");
     const paletteKey = (event.key === "k" || event.key === "K") &&
       (event.metaKey || event.ctrlKey);
     if (paletteKey || (event.key === "/" && !typing)) {
@@ -947,16 +1155,36 @@ function bindPortalEvents() {
 
   document.addEventListener("library-change", updateDocumentStates);
 
+  // A picture that will not load gives way to the drawn cover.
+  document.addEventListener("error", (event) => {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement) || !image.dataset.coverFor) return;
+    const item = findDocument(image.dataset.coverFor);
+    if (item) image.outerHTML = renderGeneratedCover(item, findSubject(item.subject));
+    else image.remove();
+  }, true);
+
+  // A landscape first page, such as a lecture slide, is shown whole
+  // instead of being cropped to fit an upright frame.
+  document.addEventListener("load", (event) => {
+    const image = event.target;
+    if (image instanceof HTMLImageElement && image.dataset.coverFor &&
+        image.naturalWidth > image.naturalHeight) {
+      image.dataset.wide = "";
+    }
+  }, true);
+
   // Back online: fetch the live library again straight away.
   window.addEventListener("online", () => {
     if (catalogSource !== "live") retryLiveCatalog(0, 0);
   });
 
   window.addEventListener("popstate", () => {
-    renderRoute();
-    if (window.location.hash) {
-      document.querySelector(window.location.hash)?.scrollIntoView();
+    // Back or forward between two places on one page needs no redraw.
+    if (window.location.pathname + window.location.search !== renderedRoute) {
+      renderRoute();
     }
+    if (window.location.hash) followHash(window.location.hash);
   });
 }
 
@@ -980,7 +1208,10 @@ async function fetchCatalog(url, timeoutMs) {
 function acceptLiveCatalog(data) {
   catalog = data;
   catalogSource = "live";
+  // Answers found in the library as it was may no longer be right.
+  insideCache.clear();
   CatalogCopy.store(data);
+  SavedCovers.prune(data.materials);
   Library.prune(data.materials.map((item) => item.id));
 }
 
@@ -1003,8 +1234,9 @@ function retryLiveCatalog(attempt, delay) {
 }
 
 async function loadCatalog() {
-  app.innerHTML = '<div class="page" aria-busy="true"><div class="skeleton-grid" aria-label="Loading the study library">' +
-    '<div class="skeleton"></div>'.repeat(6) + "</div></div>";
+  app.innerHTML = '<div class="page" aria-busy="true"><div class="skeleton-hero" aria-hidden="true"><div><i></i><i></i><i></i><i></i></div><b></b></div>' +
+    '<div class="skeleton-grid" aria-label="Loading the study library">' +
+    '<div class="skeleton"></div>'.repeat(3) + "</div></div>";
 
   try {
     await OfflineShelf.load();
@@ -1021,9 +1253,7 @@ async function loadCatalog() {
     }
     bindPortalEvents();
     renderRoute();
-    if (window.location.hash) {
-      document.querySelector(window.location.hash)?.scrollIntoView();
-    }
+    if (window.location.hash) followHash(window.location.hash);
   } catch (error) {
     app.innerHTML = [
       '<div class="page"><section class="state-card">',
@@ -1050,7 +1280,7 @@ function renderLogin() {
           <li>Replace or move a document any time</li>
         </ul>
         <div class="login-art-stack">
-          <div class="float-card float-file"><span class="doc-icon">PDF</span><span><strong>Lecture 4</strong><small>Uploaded</small></span><span class="float-check"><svg class="icon" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.500L19 7.5"/></svg></span></div>
+          <div class="float-card float-file"><span class="doc-icon">PDF</span><span><strong>Lecture 4</strong><small>Uploaded</small></span><span class="float-check"><svg class="icon" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span></div>
           <div class="float-card float-art">${subjectArt({ name: "network" }, 232)}</div>
         </div>
       </aside>

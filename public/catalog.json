@@ -66,5 +66,110 @@
       ]
     }
   ],
-  "materials": []
+  "materials": [
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0101",
+      "title": "Python essentials",
+      "subject": "Python",
+      "folder": "Chapter 1",
+      "description": "Starter notes. Two-page reference: types, strings, lists, dictionaries, control flow, functions, classes, errors and files.",
+      "fileName": "python-essentials.pdf",
+      "fileSize": 212767,
+      "pdfUrl": "/starter/python-essentials.pdf",
+      "createdAt": "2026-12-20T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/python-essentials.webp"
+    },
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0102",
+      "title": "Pointers, references and memory",
+      "subject": "C++",
+      "folder": "Unit 2: Pointers",
+      "description": "Starter notes. Two-page reference: pointers, references, arrays, const, stack and heap, memory bugs and smart pointers.",
+      "fileName": "cpp-pointers-memory.pdf",
+      "fileSize": 246880,
+      "pdfUrl": "/starter/cpp-pointers-memory.pdf",
+      "createdAt": "2026-12-21T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/cpp-pointers-memory.webp"
+    },
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0103",
+      "title": "Big-O and data structure costs",
+      "subject": "Data Structures",
+      "folder": "Arrays & Linked Lists",
+      "description": "Starter notes. Two-page reference: growth rates, costs of array, list, hash table, tree and heap operations, sorting and graph algorithms.",
+      "fileName": "big-o-reference.pdf",
+      "fileSize": 301861,
+      "pdfUrl": "/starter/big-o-reference.pdf",
+      "createdAt": "2026-12-22T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/big-o-reference.webp"
+    },
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0104",
+      "title": "Binary search trees",
+      "subject": "Data Structures",
+      "folder": "Trees & BST",
+      "description": "Starter notes. Two-page reference: the BST property, search, insert and delete with code, the four traversals and complexity.",
+      "fileName": "binary-search-trees.pdf",
+      "fileSize": 246698,
+      "pdfUrl": "/starter/binary-search-trees.pdf",
+      "createdAt": "2026-12-23T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/binary-search-trees.webp"
+    },
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0105",
+      "title": "SQL quick reference",
+      "subject": "Database Systems",
+      "folder": "SQL Queries",
+      "description": "Starter notes. Two-page reference: SELECT, WHERE, GROUP BY and HAVING, joins, subqueries, data changes, table definitions and ACID.",
+      "fileName": "sql-quick-reference.pdf",
+      "fileSize": 255834,
+      "pdfUrl": "/starter/sql-quick-reference.pdf",
+      "createdAt": "2026-12-24T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/sql-quick-reference.webp"
+    },
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0106",
+      "title": "Normalization: 1NF to BCNF",
+      "subject": "Database Systems",
+      "folder": "Normalization",
+      "description": "Starter notes. Two-page reference: functional dependencies, keys, 1NF, 2NF, 3NF and BCNF with a worked example and attribute closure.",
+      "fileName": "normalization-1nf-bcnf.pdf",
+      "fileSize": 263019,
+      "pdfUrl": "/starter/normalization-1nf-bcnf.pdf",
+      "createdAt": "2026-12-25T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/normalization-1nf-bcnf.webp"
+    },
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0107",
+      "title": "OSI and TCP/IP at a glance",
+      "subject": "Computer Networks",
+      "folder": "OSI & TCP/IP Model",
+      "description": "Starter notes. Two-page reference: the seven OSI layers, the TCP/IP model, encapsulation, TCP and UDP, ports, addresses and subnet arithmetic.",
+      "fileName": "osi-tcpip-models.pdf",
+      "fileSize": 320405,
+      "pdfUrl": "/starter/osi-tcpip-models.pdf",
+      "createdAt": "2026-12-26T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/osi-tcpip-models.webp"
+    },
+    {
+      "id": "5f0c1a52-7d0e-4b6e-9a51-1c2e7b9a0108",
+      "title": "CPU scheduling algorithms",
+      "subject": "Operating Systems",
+      "folder": "CPU Scheduling",
+      "description": "Starter notes. Two-page reference: scheduling terms and formulas, with FCFS, SJF, SRTF and round robin solved on the same four processes.",
+      "fileName": "cpu-scheduling.pdf",
+      "fileSize": 257991,
+      "pdfUrl": "/starter/cpu-scheduling.pdf",
+      "createdAt": "2026-12-27T09:00:00+00:00",
+      "pageCount": 2,
+      "coverUrl": "/starter/covers/cpu-scheduling.webp"
+    }
+  ]
 }

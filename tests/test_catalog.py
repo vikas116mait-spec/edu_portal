@@ -8,9 +8,8 @@ from pathlib import Path
 
 from catalog import Catalog
 from repository import PortalRepository
+from tests.support import PROJECT_ROOT, SEED, write_empty_library
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SEED = PROJECT_ROOT / "data" / "demo.json"
 PDF = b"%PDF-1.4\n" + b"x" * 4096 + b"\nstartxref\n0\n%%EOF\n"
 
 
@@ -33,7 +32,7 @@ class RepositoryTests(unittest.TestCase):
         self.directory = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.directory)
         self.catalog_path = self.directory / "catalog.json"
-        shutil.copyfile(SEED, self.catalog_path)
+        write_empty_library(self.catalog_path)
         self.uploads = self.directory / "uploads"
         self.repository = PortalRepository(self.catalog_path, self.uploads)
 
