@@ -31,6 +31,8 @@ jobs:
           node --check public/app.js
           node --check public/admin/admin.js
           node --check public/theme.js
+          node --check public/art.js
+          node --check public/effects.js
           node --check public/library.js
           node --check public/reader.js
           node --check public/home.js
