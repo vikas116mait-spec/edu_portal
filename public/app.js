@@ -409,7 +409,7 @@ function renderFolderSections(subject, query) {
   return filtering
     ? '<p class="empty">Nothing in ' + escapeHtml(subject.name) +
       " matches “" + escapeHtml(query) + "”.</p>"
-    : '<p class="empty">This subject has no folders yet.</p>';
+    : '<p class="empty">This subject has no documents yet.</p>';
 }
 
 function renderSubject(subject, query = "") {
@@ -1203,10 +1203,25 @@ async function fetchCatalog(url, timeoutMs) {
   return data;
 }
 
+// Students see only folders that hold a document. The content manager loads
+// its own catalog, so teachers still see the empty ones and can fill them.
+function withoutEmptyFolders(data) {
+  const filled = new Set(data.materials.map((item) =>
+    JSON.stringify([item.subject, item.folder])));
+  return {
+    ...data,
+    subjects: data.subjects.map((subject) => ({
+      ...subject,
+      folders: subject.folders.filter((name) =>
+        filled.has(JSON.stringify([subject.name, name]))),
+    })),
+  };
+}
+
 // A fresh live catalog: remember it for offline visits and drop shelf
 // entries for documents that no longer exist.
 function acceptLiveCatalog(data) {
-  catalog = data;
+  catalog = withoutEmptyFolders(data);
   catalogSource = "live";
   // Answers found in the library as it was may no longer be right.
   insideCache.clear();
@@ -1246,8 +1261,8 @@ async function loadCatalog() {
       // The server may be waking up, the reader may be offline, or this is
       // a static-only deployment. Show the last library this browser saw,
       // or the bundled copy, and keep trying for the live one.
-      catalog = await CatalogCopy.read() ||
-        await fetchCatalog("/catalog.json", LIVE_CATALOG_TIMEOUT_MS);
+      catalog = withoutEmptyFolders(await CatalogCopy.read() ||
+        await fetchCatalog("/catalog.json", LIVE_CATALOG_TIMEOUT_MS));
       catalogSource = "saved";
       retryLiveCatalog(0);
     }
