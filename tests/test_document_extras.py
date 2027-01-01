@@ -63,7 +63,7 @@ class ExtrasTestCase(unittest.TestCase):
     def open_repository(self):
         return PortalRepository(self.catalog_path, self.uploads, self.store)
 
-    def add(self, folder="Chapter 1", content=PDF, **extras):
+    def add(self, folder="Unit 1: Getting Started", content=PDF, **extras):
         return self.repository.add_pdf(
             title="Notes",
             subject="Python",
@@ -180,11 +180,11 @@ class CoverTests(ExtrasTestCase):
 
     def test_deleting_removes_the_cover(self):
         first = self.add(cover=WEBP)
-        self.add(folder="Chapter 2", cover=JPEG)
+        self.add(folder="Unit 2: Decisions & Loops", cover=JPEG)
         self.repository.delete_material(first.id)
         self.assertIsNone(self.repository.cover_file(*cover_version(first.cover_url)))
         self.assertEqual(len(self.stored_files()), 2)
-        self.repository.delete_folder("Python", "Chapter 2")
+        self.repository.delete_folder("Python", "Unit 2: Decisions & Loops")
         self.assertEqual(self.stored_files(), [])
         third = self.add(cover=WEBP)
         self.repository.delete_subject("Python")
@@ -486,7 +486,7 @@ class ExtrasWithBucketTests(ExtrasTestCase):
     def test_first_start_copies_covers_and_texts_to_the_bucket(self):
         local = PortalRepository(self.catalog_path, self.uploads)
         material = local.add_pdf(
-            title="Notes", subject="Python", folder="Chapter 1", description="",
+            title="Notes", subject="Python", folder="Unit 1: Getting Started", description="",
             file_name="notes.pdf", content=PDF, cover=WEBP, text_pages=PAGES,
         )
         (self.uploads / "stray.cover").write_bytes(b"not one of ours")
@@ -531,7 +531,7 @@ class ExtrasThroughTheServerTests(test_server.ServerTestCase):
 
     def send(self, extra_files, *, path="/api/upload", method="POST", title="Notes"):
         raw, content_type = test_server.upload_form(
-            {"title": title, "subject": "Python", "folder": "Chapter 1"}, PDF,
+            {"title": title, "subject": "Python", "folder": "Unit 1: Getting Started"}, PDF,
             extra_files=extra_files,
         )
         return self.server.request(

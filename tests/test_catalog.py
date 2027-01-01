@@ -36,7 +36,7 @@ class RepositoryTests(unittest.TestCase):
         self.uploads = self.directory / "uploads"
         self.repository = PortalRepository(self.catalog_path, self.uploads)
 
-    def add_pdf(self, subject="Python", folder="Chapter 1", content=PDF):
+    def add_pdf(self, subject="Python", folder="Unit 1: Getting Started", content=PDF):
         return self.repository.add_pdf(
             title="Notes",
             subject=subject,
@@ -68,12 +68,12 @@ class RepositoryTests(unittest.TestCase):
 
     def test_folder_rename_moves_its_documents(self):
         material = self.add_pdf()
-        self.repository.rename_folder("Python", "Chapter 1", "Basics")
+        self.repository.rename_folder("Python", "Unit 1: Getting Started", "Basics")
         catalog = self.repository.catalog
         self.assertEqual(catalog.materials[0].folder, "Basics")
         self.assertEqual(catalog.materials[0].id, material.id)
         with self.assertRaises(ValueError):
-            self.repository.rename_folder("Python", "Basics", "chapter 2")
+            self.repository.rename_folder("Python", "Basics", "unit 2: decisions & loops")
 
     def test_subject_rename_moves_its_documents(self):
         self.add_pdf()
@@ -94,16 +94,16 @@ class RepositoryTests(unittest.TestCase):
             material.id,
             title="Notes",
             subject="C++",
-            folder="Unit 2: Pointers",
+            folder="Unit 3: Pointers, Memory & Structures",
             description="",
         )
-        self.assertEqual((moved.subject, moved.folder), ("C++", "Unit 2: Pointers"))
+        self.assertEqual((moved.subject, moved.folder), ("C++", "Unit 3: Pointers, Memory & Structures"))
         with self.assertRaises(ValueError):
             self.repository.update_material(
                 material.id,
                 title="Notes",
                 subject="Python",
-                folder="Unit 2: Pointers",
+                folder="Unit 3: Pointers, Memory & Structures",
                 description="",
             )
 

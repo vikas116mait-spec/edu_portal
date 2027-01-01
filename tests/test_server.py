@@ -133,7 +133,7 @@ class ServerTestCase(unittest.TestCase):
         cls.server = PortalServer(**cls.environment)
         cls.addClassCleanup(cls.server.stop)
 
-    def upload(self, cookie, subject="Python", folder="Chapter 1",
+    def upload(self, cookie, subject="Python", folder="Unit 1: Getting Started",
                content=PDF, title="Notes"):
         raw, content_type = upload_form(
             {"title": title, "subject": subject, "folder": folder}, content
@@ -242,7 +242,7 @@ class ContentManagementTests(ServerTestCase):
 
         status, moved, _, _ = request(
             "PUT", f"/api/materials/{document_id}", cookie=self.cookie, body={
-                "title": "Notes", "subject": "C++", "folder": "Unit 2: Pointers",
+                "title": "Notes", "subject": "C++", "folder": "Unit 3: Pointers, Memory & Structures",
                 "description": "",
             })
         self.assertEqual((status, moved["material"]["subject"]), (200, "C++"))
@@ -267,7 +267,7 @@ class ContentManagementTests(ServerTestCase):
         self.assertIn("incomplete", result["error"])
 
     def test_pdf_supports_ranges_and_revalidation(self):
-        _, uploaded, _, _ = self.upload(self.cookie, "Python", "Chapter 2")
+        _, uploaded, _, _ = self.upload(self.cookie, "Python", "Unit 2: Decisions & Loops")
         path = f"/api/files/{uploaded['material']['id']}"
         request = self.server.request
 

@@ -36,8 +36,9 @@ If you edit the seed, copy it to `public/catalog.json` as well; the tests
 fail when the two differ.
 
 So that a new library is not empty, the seed lists eight short reference
-sheets marked "Starter notes" and 137 chapters marked "Course notes", which
-are in each subject's "Course Chapters" folder. C++ chapters 15 and 17 and all
+sheets marked "Starter notes" and 137 chapters marked "Course notes".
+Every subject has the same layout: five folders, "Unit 1" to "Unit 5", with
+the chapters in order and each reference sheet in the unit it belongs to. C++ chapters 15 and 17 and all
 chapters of Data Structures and Database Systems were written by an AI
 assistant to fill gaps in the course material; a teacher should review them.
 Their PDFs and cover pictures are in
