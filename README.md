@@ -36,9 +36,11 @@ If you edit the seed, copy it to `public/catalog.json` as well; the tests
 fail when the two differ.
 
 So that a new library is not empty, the seed lists eight short reference
-sheets marked "Starter notes" and 107 chapters marked "Course notes" (Python,
-C, C++, Algorithms, Computer Networks and Operating Systems), which are in
-each subject's "Course Chapters" folder. Their PDFs and cover pictures are in
+sheets marked "Starter notes" and 137 chapters marked "Course notes", which
+are in each subject's "Course Chapters" folder. C++ chapters 15 and 17 and all
+chapters of Data Structures and Database Systems were written by an AI
+assistant to fill gaps in the course material; a teacher should review them.
+Their PDFs and cover pictures are in
 `public/starter/` and their page texts, used by the search, in
 `data/starter-text.json`. They are ordinary documents: a teacher can delete
 or replace them in the content manager. On a host that resets its disk they

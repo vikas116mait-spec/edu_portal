@@ -39,6 +39,15 @@ function newestDocuments() {
     String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
+// The fullest subjects first; equally full ones keep the catalog's order.
+function subjectsByDocuments() {
+  const counts = new Map();
+  catalog.materials.forEach((item) =>
+    counts.set(item.subject, (counts.get(item.subject) || 0) + 1));
+  return [...catalog.subjects].sort((a, b) =>
+    (counts.get(b.name) || 0) - (counts.get(a.name) || 0));
+}
+
 function folderTotal() {
   return catalog.subjects.reduce(
     (total, subject) => total + subject.folders.length, 0);
@@ -268,7 +277,7 @@ function renderSubjectsBand() {
       aside: '<p class="section-count">' + plural(catalog.subjects.length, "subject") +
         " · " + plural(documents, "document") + "</p>",
     }),
-    '<div class="subject-grid">' + catalog.subjects.map(renderSubjectCard).join("") + "</div>",
+    '<div class="subject-grid">' + subjectsByDocuments().map(renderSubjectCard).join("") + "</div>",
     "</div></section>",
   ].join("");
 }
