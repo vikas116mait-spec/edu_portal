@@ -46,7 +46,7 @@ class RepositoryWithBucketTests(BucketTestCase):
         self.uploads = self.directory / "uploads"
         self.repository = PortalRepository(self.catalog_path, self.uploads, self.store)
 
-    def add_pdf(self, folder="Chapter 1", content=PDF):
+    def add_pdf(self, folder="Unit 1: Getting Started", content=PDF):
         return self.repository.add_pdf(
             title="Notes",
             subject="Python",
@@ -102,7 +102,7 @@ class RepositoryWithBucketTests(BucketTestCase):
 
     def test_deleting_a_subject_removes_every_object_in_it(self):
         self.add_pdf()
-        self.add_pdf(folder="Chapter 2")
+        self.add_pdf(folder="Unit 2: Decisions & Loops")
         self.assertEqual(self.repository.delete_subject("Python"), 2)
         self.assertEqual(list(self.fake.objects), [CATALOG_KEY])
 
@@ -513,7 +513,7 @@ class ServerWithBucketTests(unittest.TestCase):
 
     def upload(self, server):
         raw, content_type = test_server.upload_form(
-            {"title": "Notes", "subject": "Python", "folder": "Chapter 1"}, PDF
+            {"title": "Notes", "subject": "Python", "folder": "Unit 1: Getting Started"}, PDF
         )
         status, uploaded, _, _ = server.request(
             "POST", "/api/upload", raw=raw, content_type=content_type,
@@ -614,7 +614,7 @@ class ServerWithBucketTests(unittest.TestCase):
         server = self.start()
         self.fake.fail("PUT", "documents/*", times=2)
         raw, content_type = test_server.upload_form(
-            {"title": "Notes", "subject": "Python", "folder": "Chapter 1"}, PDF
+            {"title": "Notes", "subject": "Python", "folder": "Unit 1: Getting Started"}, PDF
         )
         status, answer, _, _ = server.request(
             "POST", "/api/upload", raw=raw, content_type=content_type,
