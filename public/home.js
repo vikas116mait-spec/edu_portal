@@ -27,7 +27,7 @@ const FAQ_ITEMS = [
   ["Can I install it like an app?",
     "On Android, and on a computer with Chrome or Edge, use the Install button or the install icon in the address bar. On an iPhone or iPad, tap Share and then Add to Home Screen. Firefox on a computer cannot install websites, but everything else works there."],
   ["Who adds the documents?",
-    "Teachers. They sign in to a content manager to create subjects and folders and to upload PDFs. Documents marked “Starter notes” are short reference sheets that come with the site."],
+    "Teachers. They sign in to a content manager to create subjects and folders and to upload PDFs. Documents marked “Starter notes” (short reference sheets) and “Course notes” (full chapters) come with the site."],
   ["Does anyone see what I read?",
     "No. Your saved list and reading progress never leave your browser, so they are not shared with teachers or with anyone else. Clearing your browser data removes them."],
   ["Why does it sometimes say it is showing a saved copy?",
