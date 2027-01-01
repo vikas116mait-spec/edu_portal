@@ -334,7 +334,7 @@ class StarterDocumentTests(unittest.TestCase):
                 self.assertIn(b"%%EOF", content[-2048:])
                 cover = (PUBLIC / material["coverUrl"].lstrip("/")).read_bytes()
                 self.assertEqual(repository_module.cover_content_type(cover), "image/webp")
-                self.assertIn("Starter notes", material["description"])
+                self.assertRegex(material["description"], r"^(Starter|Course) notes\. ")
 
     def test_starter_texts_cover_every_page(self):
         texts = json.loads(STARTER_TEXT.read_text("utf-8"))
@@ -346,21 +346,28 @@ class StarterDocumentTests(unittest.TestCase):
 
     def test_starter_documents_can_be_searched(self):
         starter = self.scheduling_notes()
-        (hit,) = self.repository.search("convoy effect")
-        self.assertEqual((hit["id"], hit["page"]), (starter.id, 1))
+        # Course chapters may mention the same words.
+        hits = {hit["id"]: hit for hit in self.repository.search("convoy effect")}
+        self.assertIn(starter.id, hits)
+        hit = hits[starter.id]
+        self.assertEqual(hit["page"], 1)
         self.assertIn("convoy effect", hit["snippet"])
 
     def test_a_replaced_starter_document_is_searched_by_its_new_text(self):
         starter = self.scheduling_notes()
         replaced = self.repository.replace_pdf(
             starter.id, file_name="mine.pdf", content=PDF, page_count=1,
-            text_pages=("My own notes on paging.",),
+            text_pages=("My own zebra notes on paging.",),
         )
         self.assertEqual(replaced.pdf_url, f"/api/files/{starter.id}")
         # The starter picture and page count belonged to the old file.
         self.assertEqual((replaced.page_count, replaced.cover_url), (1, ""))
-        self.assertEqual(self.repository.search("convoy effect"), [])
-        self.assertEqual([hit["id"] for hit in self.repository.search("paging")], [starter.id])
+        self.assertNotIn(
+            starter.id, [hit["id"] for hit in self.repository.search("convoy effect")]
+        )
+        self.assertEqual(
+            [hit["id"] for hit in self.repository.search("zebra paging")], [starter.id]
+        )
 
     def test_other_libraries_ignore_the_starter_texts(self):
         self.scheduling_notes()
@@ -681,9 +688,9 @@ class StarterLibraryServerTests(unittest.TestCase):
         if "CPU scheduling algorithms" not in titles.values():
             self.skipTest("the seed no longer lists these notes")
         _, answer, _, _ = self.server.request("GET", "/api/search?q=convoy+effect")
-        self.assertEqual(
+        self.assertIn(
+            ("CPU scheduling algorithms", 1),
             [(titles[hit["id"]], hit["page"]) for hit in answer["results"]],
-            [("CPU scheduling algorithms", 1)],
         )
 
 
