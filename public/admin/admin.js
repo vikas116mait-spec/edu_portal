@@ -666,6 +666,9 @@
   // submitted is carried over, including a chosen PDF.
   function renderAdmin(submittedFormId) {
     const drafts = captureDrafts();
+    // The form for a new subject stays open until it has done its job.
+    const creatingSubject = submittedFormId !== "admin-subject-form" &&
+      Boolean(app.querySelector("#admin-new-subject")?.open);
     const chosenFile = submittedFormId === "admin-upload-form"
       ? null
       : app.querySelector("#admin-pdf-file");
@@ -691,37 +694,13 @@
       "<div><strong>" + documentCount + "</strong><span>PDFs</span></div>",
       "</div></section>",
       '<div id="admin-notice" class="admin-notice" role="status" hidden></div>',
-      '<section class="admin-folder-panel" aria-labelledby="admin-subject-heading">',
-      '<div class="admin-panel-heading">',
-      '<span class="admin-panel-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" /></svg></span>',
-      '<div><h2 id="admin-subject-heading">Create a subject</h2>',
-      "<p>Subjects appear as cards in the study library.</p>",
-      "</div></div>",
-      '<form class="admin-folder-form admin-subject-form" id="admin-subject-form">',
-      '<label>Subject name<input name="name" type="text" maxlength="' +
-        Number(state.health.maxSubjectNameLength || 80) + '" required',
-      ' placeholder="e.g. Computer Graphics"></label>',
-      '<label>Course code<input name="code" type="text" maxlength="' +
-        Number(state.health.maxSubjectCodeLength || 32) + '" required',
-      ' placeholder="e.g. CG-401"></label>',
-      '<label>Description (optional)<input name="description" type="text" maxlength="' +
-        Number(state.health.maxSubjectDescriptionLength || 200) + '"',
-      ' placeholder="Topics covered in this subject"></label>',
-      '<label>Card icon<input name="icon" type="text" maxlength="' +
-        Number(state.health.maxSubjectIconLength || 12) + '" required',
-      ' placeholder="e.g. ✦"></label>',
-      '<label>First folder (optional)<input name="firstFolder"',
-      ' type="text" maxlength="' + maxNameLength + '"',
-      ' placeholder="e.g. Unit 1: Fundamentals"></label>',
-      '<button class="admin-primary-button" type="submit">Add subject</button>',
-      "</form></section>",
-      '<section class="admin-folder-panel" id="admin-workspace">',
+      '<section class="admin-folder-panel" id="admin-workspace" aria-labelledby="admin-subjects-heading">',
       '<div class="admin-panel-heading">',
       '<span class="admin-panel-icon" aria-hidden="true">',
       '<svg viewBox="0 0 20 20" fill="none">',
       '<path d="M2.5 5h5.2l1.5 1.7h8.3v8.8H2.5zM10 9v4m-2-2h4" />',
-      "</svg></span><div><h2>Folders</h2>",
-      '<p>Add a unit or chapter to a subject, or edit the subject itself.</p>',
+      '</svg></span><div><h2 id="admin-subjects-heading">Subjects &amp; folders</h2>',
+      "<p>Choose a subject to manage its folders, or create a new one.</p>",
       "</div></div>",
       '<form class="admin-folder-form" id="admin-folder-form">',
       '<label>Subject<select id="admin-folder-subject" required>' +
@@ -740,7 +719,29 @@
       '<span>Folders in <strong id="folder-list-subject"></strong> · pencil renames, bin deletes the folder and its files</span>',
       '<span id="folder-count"></span></div>',
       '<div class="admin-folder-list" id="admin-folder-list"></div>',
-      "</div></section>",
+      "</div>",
+      '<details class="admin-new-subject" id="admin-new-subject"' +
+        (creatingSubject ? " open" : "") + ">",
+      '<summary><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>New subject</summary>',
+      '<form class="admin-folder-form admin-subject-form" id="admin-subject-form">',
+      '<label>Subject name<input name="name" type="text" maxlength="' +
+        Number(state.health.maxSubjectNameLength || 80) + '" required',
+      ' placeholder="e.g. Computer Graphics"></label>',
+      '<label>Course code<input name="code" type="text" maxlength="' +
+        Number(state.health.maxSubjectCodeLength || 32) + '" required',
+      ' placeholder="e.g. CG-401"></label>',
+      '<label>Description (optional)<input name="description" type="text" maxlength="' +
+        Number(state.health.maxSubjectDescriptionLength || 200) + '"',
+      ' placeholder="Topics covered in this subject"></label>',
+      '<label>Card icon<input name="icon" type="text" maxlength="' +
+        Number(state.health.maxSubjectIconLength || 12) + '" required',
+      ' placeholder="e.g. ✦"></label>',
+      '<label>First folder (optional)<input name="firstFolder"',
+      ' type="text" maxlength="' + maxNameLength + '"',
+      ' placeholder="e.g. Unit 1: Fundamentals"></label>',
+      '<button class="admin-primary-button" type="submit">Add subject</button>',
+      "</form></details>",
+      "</section>",
       '<section class="admin-management-grid">',
       '<section class="admin-upload-card" aria-labelledby="admin-upload-heading">',
       '<div class="admin-upload-heading"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true">',
